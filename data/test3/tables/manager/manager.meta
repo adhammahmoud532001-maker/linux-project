@@ -1,0 +1,2 @@
+id|int|PRIMARY_KEY||
+student_id|int|FOREIGN_KEY|employees|id

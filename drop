@@ -1,0 +1,109 @@
+
+#!/bin/bash
+
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+
+source "$Finder_file" || exit 1
+source "$Constraint_file" || exit 1
+
+type="${1,,}"
+name="${2:-}"	
+
+# Check arguments
+if [[ -z "$type" || -z "$name" ]]; then
+    echo "Usage: drop <database|table> <name>" >&2
+    exit 1
+fi
+
+# Validate drop type
+case "$type" in
+    database|table)
+        ;;
+    *)
+        echo "Error: Invalid drop type '$type'." >&2
+        echo "Use 'database' or 'table'." >&2
+        exit 1
+        ;;
+esac
+
+# Validate name
+name_check "$name" "$type" || exit 1
+
+
+drop_table() {
+    local table="$1"
+    local db
+    local table_dir
+
+    # Check active database
+    DB_check || return 1
+
+    db="$(activedb_getter)" || return 1
+
+    # Locate table directory
+    table_dir="${Data_dir}/${db}/tables/${table}"
+
+    # Check table existence
+    if [[ ! -d "$table_dir" ]]; then
+        echo "Error: Table '${table}' does not exist in '${db}'." >&2
+        return 1
+    fi
+
+    # Delete table recursively
+    rm -r "$table_dir" || {
+        echo "Error: Failed to drop table '${table}'." >&2
+        return 1
+    }
+
+    echo "Table '${table}' dropped successfully."
+    return 0
+}
+
+
+drop_database() {
+    local db="$1"
+    local db_path="${Data_dir}/${db}"
+    local active_db=""
+
+    # Check database existence
+    if [[ ! -d "$db_path" ]]; then
+        echo "Error: Database '${db}' does not exist." >&2
+        return 1
+    fi
+
+    # Get active database, if one exists
+    active_db="$(activedb_getter 2>/dev/null)" || active_db=""
+
+    # Delete database recursively
+    rm -r -- "$db_path" || {
+        echo "Error: Failed to drop database '${db}'." >&2
+        return 1
+    }
+
+    # Remove active database reference if necessary
+    if [[ "$active_db" == "$db" ]]; then
+        activedb_remover || {
+            echo "Warning: Database deleted, but failed to remove active database reference." >&2
+            return 1
+        }
+
+        echo "Active database selection cleared."
+    fi
+
+    echo "Database '${db}' dropped successfully."
+    return 0
+}
+
+
+# Execute operation
+case "$type" in
+    database)
+        drop_database "$name" || exit 1
+        ;;
+    table)
+        drop_table "$name" || exit 1
+        ;;
+esac
+

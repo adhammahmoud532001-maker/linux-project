@@ -1,0 +1,312 @@
+
+#!/bin/bash
+
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+
+source "$Finder_file" || exit 1
+source "$Constraint_file" || exit 1
+
+type="${1,,}"
+name="${2:-}"
+
+
+
+create_database() {
+    local db_name="$1"
+    local db_path="${Data_dir}/${db_name}"
+
+    # Check database name
+    name_check "$db_name" "database" || return 1
+
+    # Check if database already exists
+    if [[ -d "$db_path" ]]; then
+        echo "Error: Database '${db_name}' already exists." >&2
+        return 1
+    fi
+
+    # Create database directory
+    mkdir -p "$db_path/tables" || {
+        echo "Error: Failed to create database directory." >&2
+        return 1
+    }
+
+    # Create empty schema file
+    touch "$db_path/schema" || {
+        echo "Error: Failed to create schema file." >&2
+        rmdir "$db_path/tables" "$db_path" 2>/dev/null
+        return 1
+    }
+
+    echo "Database '${db_name}' created successfully."
+    return 0
+}
+
+#-----------------------------------------------------
+#-------------------creating table function 
+
+
+create_table() {
+    local table="$1"
+    local db
+    local table_dir
+    local meta_file
+    local data_file
+
+    local col_name
+    local col_type
+    local choice
+    local constraints
+    local ref_table
+    local ref_column
+    local ref_meta
+    local ref_constraint
+
+    local has_pk=0
+    local answer
+    local constraint
+
+    # Validate table name
+    name_check "$table" "table" || return 1
+
+    # Validate active database
+    DB_check || return 1
+
+    db="$(activedb_getter)" || return 1
+
+    table_dir="${Data_dir}/${db}/tables/${table}"
+    meta_file="${table_dir}/${table}.meta"
+    data_file="${table_dir}/${table}.data"
+
+    # Check if table already exists
+    if [[ -d "$table_dir" ]]; then
+        echo "Error: Table '${table}' already exists." >&2
+        return 1
+    fi
+
+    # Create table directory and files
+    mkdir -p "$table_dir" || return 1
+
+    touch "$meta_file" "$data_file" || {
+        rm -rf "$table_dir"
+        return 1
+    }
+
+    echo "Creating table: ${table}"
+
+    while true; do
+
+        read -rp "Add a column? (y/n): " answer
+
+        case "${answer,,}" in
+            y|yes)
+                ;;
+            n|no)
+                break
+                ;;
+            *)
+                echo "Please enter y or n."
+                continue
+                ;;
+        esac
+
+        # Get column name
+        while true; do
+            read -rp "Column name: " col_name
+
+            name_check "$col_name" "column" || continue
+
+            if awk -F'|' -v name="$col_name" \
+                '$1 == name { found=1 } END { exit !found }' "$meta_file"; then
+                echo "Error: Column '${col_name}' already exists." >&2
+                continue
+            fi
+
+            break
+        done
+
+        # Get column type
+        while true; do
+            read -rp "Column type (int/string/float/date/bool): " col_type
+
+            if Type_check "$col_type"; then
+                col_type="${col_type,,}"
+                break
+            fi
+        done
+
+        # Collect constraints
+        constraints=""
+        ref_table=""
+        ref_column=""
+
+        while true; do
+            echo
+            echo "Available constraints:"
+            echo "1) PRIMARY KEY"
+            echo "2) FOREIGN KEY"
+            echo "3) UNIQUE"
+            echo "4) NOT NULL"
+            echo "5) Done"
+
+            read -rp "Choose constraint: " choice
+
+            case "$choice" in
+                1)
+                    if (( has_pk == 1 )); then
+                        echo "Error: A primary key already exists." >&2
+                        continue
+                    fi
+
+                    constraint="PRIMARY_KEY"
+                    has_pk=1
+                    ;;
+
+                2)
+                    if [[ ",$constraints," == *",FOREIGN_KEY,"* ]]; then
+                        echo "Error: This column already has a foreign key."
+                        continue
+                    fi
+
+                    read -rp "Referenced table: " ref_table
+                    read -rp "Referenced column: " ref_column
+
+                    name_check "$ref_table" "referenced table" || continue
+                    name_check "$ref_column" "referenced column" || continue
+
+                    ref_meta="${Data_dir}/${db}/tables/${ref_table}/${ref_table}.meta"
+
+                    if [[ ! -f "$ref_meta" ]]; then
+                        echo "Error: Referenced table does not exist." >&2
+                        continue
+                    fi
+
+                    ref_constraint="$(
+                        awk -F'|' -v col="$ref_column" \
+                            '$1 == col { print $3; exit }' "$ref_meta"
+                    )"
+
+                    if [[ -z "$ref_constraint" ]]; then
+                        echo "Error: Referenced column does not exist." >&2
+                        continue
+                    fi
+
+                    if [[ ",$ref_constraint," != *",PRIMARY_KEY,"* &&
+                          ",$ref_constraint," != *",UNIQUE,"* ]]; then
+                        echo "Error: Referenced column must be PRIMARY KEY or UNIQUE." >&2
+                        continue
+                    fi
+
+                    constraint="FOREIGN_KEY"
+                    ;;
+
+                3)
+                    constraint="UNIQUE"
+                    ;;
+
+                4)
+                    constraint="NOT_NULL"
+                    ;;
+
+                5)
+                    break
+                    ;;
+
+                *)
+                    echo "Invalid choice." >&2
+                    continue
+                    ;;
+            esac
+
+            # Prevent duplicate constraints
+            if [[ ",$constraints," == *",$constraint,"* ]]; then
+                echo "Error: Constraint already added." >&2
+                continue
+            fi
+
+            if [[ -n "$constraints" ]]; then
+                constraints+=","
+            fi
+
+            constraints+="$constraint"
+
+            if [[ "$constraint" == "PRIMARY_KEY" ]]; then
+                break
+            fi
+
+            if [[ "$constraint" == "FOREIGN_KEY" ]]; then
+                break
+            fi
+        done
+
+        # Save column metadata
+        printf '%s|%s|%s|%s|%s\n' \
+            "$col_name" \
+            "$col_type" \
+            "$constraints" \
+            "$ref_table" \
+            "$ref_column" >> "$meta_file" || {
+                echo "Error: Failed to save column metadata." >&2
+                rm -rf "$table_dir"
+                return 1
+            }
+
+        echo "Column '${col_name}' added successfully."
+        echo
+    done
+
+    # Ensure table has at least one column
+    if [[ ! -s "$meta_file" ]]; then
+        echo "Error: A table must have at least one column." >&2
+        rm -rf "$table_dir"
+        return 1
+    fi
+
+    echo "Table '${table}' created successfully."
+    return 0
+}
+
+
+#-------------------------------------------------------------------------------
+# Check argument count
+if [[ -z "$type" || -z "$name" ]]; then
+    echo "Usage: create <database|table> <name>" >&2
+    exit 1
+fi
+
+# Check creation type
+case "$type" in
+    database|table)
+        ;;
+    *)
+        echo "Error: Invalid creation type '$type'." >&2
+        echo "Use 'database' or 'table'." >&2
+        exit 1
+        ;;
+esac
+
+# Validate name
+name_check "$name" || exit 1
+
+# Check active database if creating a table
+if [[ "$type" == "table" ]]; then
+    DB_check || exit 1
+fi
+
+case "$type" in
+    database)
+        echo "Creating database..."
+        create_database "$name" || exit 1
+        ;;
+    table)	
+    	echo "Creating table..."
+       	 create_table "$name" || exit 1
+   	 
+    	;;
+esac
+
+
+
+  
+
