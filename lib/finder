@@ -1,0 +1,18 @@
+#!/bin/bash
+Lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Parent_dir="$(cd "$Lib_dir/.." && pwd)"
+Data_dir="$Parent_dir/data"
+Working_DB="$Parent_dir/.activedb"
+activedb_getter(){
+if [[ -f "$Working_DB" ]]; then
+	awk '{ gsub(/[[:space:]]+/,""); printf "%s", $0}' "$Working_DB"
+	fi
+}
+activedb_setter(){
+local name="$1"
+printf '%s\n' "$name" > "$Working_DB"
+}
+activedb_remover(){
+rm -f "$Working_DB"
+}
+
