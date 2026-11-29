@@ -1,0 +1,17 @@
+#!/bin/bash
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+source "$Finder_file" || return 1 2>/dev/null || exit 1
+source "$Constraint_file" || return 1 2>/dev/null || exit 1
+
+db="${1:-}"
+
+if [[ -z "$db" ]]; then
+  echo "Error: database name is required." >&2
+  return 1 2>/dev/null || exit 1
+fi
+
+name_check "$db" "database" || return 1 2>/dev/null || exit 1
+activedb_setter "$db" || return 1 2>/dev/null || exit 1
+DB_check || return 1 2>/dev/null || exit 1

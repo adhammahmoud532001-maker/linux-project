@@ -1,0 +1,162 @@
+#!/bin/bash
+if [[ "${_CONSTRAINT_LOADED:-}" == "1" ]]; then
+  return 0 2>/dev/null || exit 0
+fi
+_CONSTRAINT_LOADED="1"
+name_check() {
+  local name="${1:-}"
+  local identifier="${2:-label}"
+
+  if [[ -z "$name" || ! "$name" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+    echo "Error: invalid ${identifier} '${name}'." >&2
+    return 1
+  fi
+}
+
+DB_check() {
+  local data_dir="${Data_dir:-}"
+  local db
+
+  db="$(activedb_getter)" || return 1
+
+  if [[ -z "$db" ]]; then
+    echo "Error: No active DB selected." >&2
+    return 1
+  fi
+
+  name_check "$db" "database" || return 1
+
+  if [[ -z "$data_dir" || ! -d "${data_dir}/${db}" ]]; then
+    echo "Error: DB '${db}' doesn't exist." >&2
+    return 1
+  fi
+}
+
+Table_check() {
+  local table="${1:-}"
+  local data_dir="${Data_dir:-}"
+  local db
+
+  if [[ -z "$table" ]]; then
+    echo "Error: Table name is required." >&2
+    return 1
+  fi
+
+  name_check "$table" "table" || return 1
+  DB_check || return 1
+
+  db="$(activedb_getter)" || return 1
+
+  if [[ ! -f "${data_dir}/${db}/${table}.meta" || ! -f "${data_dir}/${db}/${table}.data" ]]; then
+    echo "Error: Table '${table}' doesn't exist in '${db}'." >&2
+    return 1
+  fi
+}
+Type_check(){
+  local type="${1:-}"
+  local norm
+
+  norm="$(printf '%s' "$type" | tr '[:upper:]' '[:lower:]')"
+
+  case "$norm" in
+    "int"|"string"|"float"|"date"|"bool")
+      return 0
+      ;;
+    *)
+      echo "Error: invalid column type '${type}'." >&2
+      return 1
+      ;;
+  esac
+}
+Value_check(){
+  local value="${1:-}"
+  local type="${2:-}"
+  local norm
+
+  Type_check "$type" || return 1
+  norm="$(printf '%s' "$type" | tr '[:upper:]' '[:lower:]')"
+
+  case "$norm" in
+    "int")
+      if [[ ! "$value" =~ ^-?[0-9]+$ ]]; then
+        echo "Error: value '${value}' is invalid" >&2
+        return 1
+      fi
+      ;;
+    "float")
+      if [[ ! "$value" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
+        echo "Error: value '${value}' is invalid" >&2
+        return 1
+      fi
+      ;;
+    "bool")
+      if [[ ! "$value" =~ ^([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]|1|0)$ ]]; then
+        echo "Error: value '${value}' is invalid." >&2
+        return 1
+      fi
+      ;;
+    "date")
+      if [[ ! "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+        echo "Error: value '${value}' is not a valid date (expected YYYY-MM-DD)." >&2
+        return 1
+      fi
+      ;;
+    "string")
+      if [[ "$value" == *"|"* || "$value" == *$'\n'* ]]; then
+        echo "Error: string value cannot contain '|' or newlines." >&2
+        return 1
+      fi
+      ;;
+  esac
+}
+PK_check() {
+  local table="${1:-}"
+  local pk_index="${2:-}"
+  local pk_val="${3:-}"
+  local data_dir="${Data_dir:-}"
+  local db meta_file data_file pk_col_num
+
+  if [[ -z "$pk_val" ]]; then
+    echo "Error: PK can't be null." >&2
+    return 1
+  fi
+
+  Table_check "$table" || return 1
+  db="$(activedb_getter)" || return 1
+
+  meta_file="${data_dir}/${db}/${table}.meta"
+  data_file="${data_dir}/${db}/${table}.data"
+
+  # 1. Find the 1-based PK column number from .meta
+  pk_col_num="$(
+    awk -F'|' -v target="$pk_index" '
+      $1 == "" { next }
+      {
+        col_num++
+        if (target ~ /^[1-9][0-9]*$/ && col_num == target + 0) {
+          print col_num
+          exit
+        }
+        if (target != "" && target !~ /^[1-9][0-9]*$/ && $1 == target) {
+          print col_num
+          exit
+        }
+        if (target == "" && $3 ~ /^[Pp][Kk]$/) {
+          print col_num
+          exit
+        }
+      }
+    ' "$meta_file"
+  )"
+
+  if [[ -z "$pk_col_num" ]]; then
+    echo "Error: no primary key found in '${table}.meta'." >&2
+    return 1
+  fi
+  awk -F'|' -v val="$pk_val" -v pk_col="$pk_col_num" -v tbl="$table" '
+    $0 != "" && $pk_col == val {
+      printf "Error: duplicate primary key '\''%s'\'' in '\''%s'\''.\n", val, tbl > "/dev/stderr"
+      exit 1
+    }
+  ' "$data_file" || return 1
+}

@@ -1,12 +1,21 @@
 #!/bin/bash
+if [[ "${_FINDER_LOADED:-}" == "1" ]]; then
+  return 0 2>/dev/null || exit 0
+fi
+_FINDER_LOADED="1"
 Lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 Parent_dir="$(cd "$Lib_dir/.." && pwd)"
 Data_dir="$Parent_dir/data"
 Working_DB="$Parent_dir/.activedb"
-activedb_getter(){
-if [[ -f "$Working_DB" ]]; then
-	awk '{ gsub(/[[:space:]]+/,""); printf "%s", $0}' "$Working_DB"
-	fi
+activedb_getter() {
+  local db_name
+  if [[ -f "$Working_DB" ]]; then
+    db_name="$(awk '{ gsub(/[[:space:]]+/, ""); printf "%s", $0 }' "$Working_DB")" || return 1
+    [[ -n "$db_name" ]] || return 1
+    printf '%s\n' "$db_name"
+  else
+    return 1
+  fi
 }
 activedb_setter(){
 local name="$1"
