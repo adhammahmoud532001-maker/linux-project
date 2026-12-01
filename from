@@ -1,0 +1,27 @@
+#!/bin/bash
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+source "$Finder_file" || return 1 2>/dev/null || exit 1
+source "$Constraint_file" || return 1 2>/dev/null || exit 1
+
+table="${1:-}"
+if [[ -z "$table" ]]; then
+  echo "Needs a table name as an argument" >&2
+  exit 1
+fi
+
+name_check "$table" "table" || exit 1
+DB_check || exit 1
+
+db="$(activedb_getter)" || exit 1
+table_dir="${Data_dir}/${db}/tables/${table}"
+data_file="${table_dir}/${table}.data"
+meta_file="${table_dir}/${table}.meta"
+
+if [[ ! -d "$table_dir" || ! -f "$data_file" || ! -f "$meta_file" ]]; then
+  echo "Error: Table '${table}' doesn't exist in '${db}'." >&2
+  exit 1
+fi
+
+printf '%s\n' "$data_file"

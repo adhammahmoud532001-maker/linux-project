@@ -13,5 +13,9 @@ if [[ -z "$db" ]]; then
 fi
 
 name_check "$db" "database" || return 1 2>/dev/null || exit 1
+if [[ ! -d "${Data_dir}/${db}" ]]; then
+  echo "Error: DB '${db}' doesn't exist." >&2
+  return 1 2>/dev/null || exit 1
+fi
 activedb_setter "$db" || return 1 2>/dev/null || exit 1
 DB_check || return 1 2>/dev/null || exit 1
