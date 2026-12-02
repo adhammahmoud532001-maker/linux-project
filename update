@@ -1,0 +1,186 @@
+#!/bin/bash
+
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+
+source "$Finder_file" || exit 1
+source "$Constraint_file" || exit 1
+
+
+if (( $# != 9 )); then
+    echo "Usage: ./update table_name set column = value where pk_column = value" >&2
+    exit 1
+fi
+
+table="$1"
+set_word="${2,,}"
+update_col="$3"
+operator="$4"
+new_value="$5"
+where_word="${6,,}"
+pk_name="$7"
+where_operator="$8"
+pk_value="$9"
+
+if [[ "$set_word" != "set" || "$operator" != "=" ||
+      "$where_word" != "where" || "$where_operator" != "=" ]]; then
+    echo "Error: Invalid UPDATE syntax." >&2
+    exit 1
+fi
+
+# Get active database
+db="$(activedb_getter)" || exit 1
+
+if [[ -z "$db" ]]; then
+    echo "Error: No active database." >&2
+    exit 1
+fi
+
+# Locate table files
+table_dir="${Data_dir}/${db}/tables/${table}"
+meta_file="${table_dir}/${table}.meta"
+data_file="${table_dir}/${table}.data"
+
+if [[ ! -d "$table_dir" ]]; then
+    echo "Error: Table '$table' does not exist." >&2
+    exit 1
+fi
+
+if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
+    echo "Error: Table files are missing." >&2
+    exit 1
+fi
+
+if [[ -z "$pk_value" || "${pk_value,,}" == "null" ]]; then
+    echo "Error: Primary key value cannot be NULL." >&2
+    exit 1
+fi
+
+
+column_index=0
+update_col_num=0
+pk_col_num=0
+update_type=""
+update_constraints=""
+pk_found=0
+
+while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
+
+    ((column_index++))
+
+    if [[ "$col_name" == "$update_col" ]]; then
+        update_col_num="$column_index"
+        update_type="$col_type"
+        update_constraints="${constraints^^}"
+    fi
+
+    if [[ "$col_name" == "$pk_name" ]]; then
+        if [[ "${constraints^^}" == "PRIMARY_KEY" ]]; then
+            pk_col_num="$column_index"
+            pk_found=1
+        fi
+    fi
+
+done < "$meta_file"
+
+if (( update_col_num == 0 )); then
+    echo "Error: Unknown column '$update_col'." >&2
+    exit 1
+fi
+
+if (( ! pk_found )); then
+    echo "Error: '$pk_name' is not a primary key column." >&2
+    exit 1
+fi
+
+
+if [[ -n "$new_value" ]]; then
+    Value_check "$new_value" "$update_type" || exit 1
+fi
+
+
+case "$update_constraints" in
+    NOT_NULL|NOT\ NULL|PK|PRIMARY_KEY|PRIMARY\ KEY)
+        not_null_check "$new_value" || exit 1
+        ;;
+esac
+
+# Check that the target record exists exactly once
+match_count=$(awk -F'|' -v col="$pk_col_num" -v val="$pk_value" '
+    $0 != "" && $col == val { count++ }
+    END { print count+0 }
+' "$data_file")
+
+if (( match_count == 0 )); then
+    echo "Error: No record found with primary key '$pk_value'." >&2
+    exit 1
+fi
+
+if (( match_count > 1 )); then
+    echo "Error: Primary key is not unique in the data file." >&2
+    exit 1
+fi
+
+# Validate UNIQUE and PRIMARY KEY against other records
+case "$update_constraints" in
+    UNIQUE|PK|PRIMARY_KEY|PRIMARY\ KEY)
+        if [[ -n "$new_value" ]]; then
+            if awk -F'|' \
+                -v pk_col="$pk_col_num" \
+                -v pk_val="$pk_value" \
+                -v col="$update_col_num" \
+                -v val="$new_value" '
+                $0 != "" && $pk_col != pk_val && $col == val {
+                    found = 1
+                    exit
+                }
+                END { exit !found }
+            ' "$data_file"; then
+                echo "Error: Duplicate value '$new_value' in column '$update_col'." >&2
+                exit 1
+            fi
+        fi
+        ;;
+esac
+
+# Create temporary file
+temp_file="$(mktemp "${table_dir}/.${table}.data.XXXXXX")" || {
+    echo "Error: Could not create temporary file." >&2
+    exit 1
+}
+
+# Update matching record
+if ! awk -F'|' -v OFS='|' \
+    -v pk_col="$pk_col_num" \
+    -v pk_val="$pk_value" \
+    -v col="$update_col_num" \
+    -v new_val="$new_value" '
+    {
+        if ($pk_col == pk_val) {
+            $(col) = new_val
+            updated++
+        }
+
+        print
+    }
+
+    END {
+        if (updated != 1)
+            exit 1
+    }
+' "$data_file" > "$temp_file"; then
+
+    rm -f "$temp_file"
+    echo "Error: Failed to update record." >&2
+    exit 1
+fi
+
+# Replace original file
+if ! mv "$temp_file" "$data_file"; then
+    rm -f "$temp_file"
+    echo "Error: Failed to save updated data." >&2
+    exit 1
+fi
+
+echo "Record updated successfully."
