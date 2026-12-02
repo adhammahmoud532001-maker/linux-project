@@ -79,13 +79,13 @@ Value_check(){
   case "$norm" in
     "int")
       if [[ ! "$value" =~ ^-?[0-9]+$ ]]; then
-        echo "Error: value '${value}' is invalid" >&2
+        echo "Error: value '${value}' should be int" >&2
         return 1
       fi
       ;;
     "float")
       if [[ ! "$value" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
-        echo "Error: value '${value}' is invalid" >&2
+        echo "Error: value '${value}' should be float" >&2
         return 1
       fi
       ;;
@@ -109,54 +109,84 @@ Value_check(){
       ;;
   esac
 }
+
+#-----------------------------------------------------
+# 1. NOT NULL CHECK
+# Arguments:
+# $1 = value
+#-----------------------------------------------------
+
+not_null_check() {
+
+    local value="${1:-}"
+
+    if [[ -z "$value" ]]; then
+        echo "Error: Value can't be NULL." >&2
+        return 1
+    fi
+
+    return 0
+}
+
+
+#-----------------------------------------------------
+# 2. UNIQUE CHECK
+# Arguments:
+# $1 = table name
+# $2 = column number (1-based)
+# $3 = value
+#-----------------------------------------------------
+
+unique_check() {
+
+    local data_file="${1:-}"
+    local col_num="${2:-}"
+    local value="${3:-}"
+
+    if [[ ! -f "$data_file" ]]; then
+        echo "Error: Data file not found." >&2
+        return 1
+    fi
+
+    if [[ ! "$col_num" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Error: Invalid column number." >&2
+        return 1
+    fi
+
+    awk -F'|' -v val="$value" -v col="$col_num" -v name="$col_name" '
+        $0 != "" && $(col) == val {
+            printf "Error: Duplicate value '\''%s'\'' in column '\''%s'\''.\n", val, name > "/dev/stderr"
+            found = 1
+            exit
+        }
+        END {
+            if (found)
+                exit 1
+        }
+    ' "$data_file" || return 1
+
+    return 0
+}
+
+
+#-----------------------------------------------------
+# 3. PRIMARY KEY CHECK
+# Arguments:
+# $1 = table name
+# $2 = column number (1-based)
+# $3 = value
+#-----------------------------------------------------
+
 PK_check() {
-  local table="${1:-}"
-  local pk_index="${2:-}"
-  local pk_val="${3:-}"
-  local data_dir="${Data_dir:-}"
-  local db meta_file data_file pk_col_num
 
-  if [[ -z "$pk_val" ]]; then
-    echo "Error: PK can't be null." >&2
-    return 1
-  fi
+    local data_file="${1:-}"
+    local pk_col="${2:-}"
+    local pk_val="${3:-}"
+    local col_name="${4:-}"
 
-  Table_check "$table" || return 1
-  db="$(activedb_getter)" || return 1
+    not_null_check "$pk_val" || return 1
 
-  meta_file="${data_dir}/${db}/${table}.meta"
-  data_file="${data_dir}/${db}/${table}.data"
+    unique_check "$data_file" "$pk_col" "$pk_val" "$col_name" || return 1
 
-  # 1. Find the 1-based PK column number from .meta
-  pk_col_num="$(
-    awk -F'|' -v target="$pk_index" '
-      $1 == "" { next }
-      {
-        col_num++
-        if (target ~ /^[1-9][0-9]*$/ && col_num == target + 0) {
-          print col_num
-          exit
-        }
-        if (target != "" && target !~ /^[1-9][0-9]*$/ && $1 == target) {
-          print col_num
-          exit
-        }
-        if (target == "" && $3 ~ /^[Pp][Kk]$/) {
-          print col_num
-          exit
-        }
-      }
-    ' "$meta_file"
-  )"
-
-  if [[ -z "$pk_col_num" ]]; then
-    echo "Error: no primary key found in '${table}.meta'." >&2
-    return 1
-  fi
-  awk -F'|' -v val="$pk_val" -v pk_col="$pk_col_num" -v tbl="$table" '
-    $0 != "" && $pk_col == val {
-      printf "Error: duplicate primary key '\''%s'\'' in '\''%s'\''.\n", val, tbl > "/dev/stderr"
-      exit 1
-    }
-  ' "$data_file" || return 1
+    return 0
 }

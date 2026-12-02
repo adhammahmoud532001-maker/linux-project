@@ -1,0 +1,170 @@
+#!/bin/bash
+
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+
+source "$Finder_file" || exit 1
+source "$Constraint_file" || exit 1
+
+
+#-----------------------------------------------------
+# 1. Get table name
+
+if [[ $# -ne 1 ]]; then
+    echo "Usage: ./insert table_name" >&2
+    exit 1
+fi
+
+table="$1"
+
+name_check "$table" "table" || exit 1
+
+
+#-----------------------------------------------------
+# 2. Check active database
+
+DB_check || exit 1
+
+db="$(activedb_getter)" || exit 1
+
+table_dir="${Data_dir}/${db}/tables/${table}"
+meta_file="${table_dir}/${table}.meta"
+data_file="${table_dir}/${table}.data"
+
+
+#-----------------------------------------------------
+# 3. Check table existence
+
+if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
+    echo "Error: Table '${table}' does not exist." >&2
+    exit 1
+fi
+
+
+#-----------------------------------------------------
+# 4. Display columns
+
+echo "Table: ${table}"
+echo "Enter values in the following order:"
+echo
+
+column_count=0
+
+while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
+    ((column_count++))
+    echo "${column_count}. ${col_name} (${col_type})"
+done < "$meta_file"
+
+echo
+
+
+#-----------------------------------------------------
+# 5. Read values
+
+echo "Enter values (use double quotes for strings with spaces, NULL for empty values): "
+read -r input  
+Values=()
+current=""
+in_quotes=0
+token_started=0
+
+for ((i = 0; i < ${#input}; i++)); do
+    char="${input:i:1}"
+
+    if [[ "$char" == '"' ]]; then
+        if (( in_quotes )); then
+            in_quotes=0
+        else
+            in_quotes=1
+        fi
+
+        token_started=1
+
+    elif [[ "$char" == " " || "$char" == $'\t' ]] && (( ! in_quotes )); then
+
+        if (( token_started )); then
+            Values+=("$current")
+            current=""
+            token_started=0
+        fi
+
+    else
+        current+="$char"
+        token_started=1
+    fi
+done
+
+if (( in_quotes )); then
+    echo "Error: Missing closing double quote." >&2
+    exit 1
+fi
+
+if (( token_started )); then
+    Values+=("$current")
+fi
+
+if (( ${#Values[@]} != column_count )); then
+    echo "Error: Expected ${column_count} values, but received ${#Values[@]}." >&2
+    exit 1
+fi
+
+
+#-----------------------------------------------------
+#-----------------------------------------------------
+# 6. Validate values using metadata
+
+column_index=0
+
+while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
+
+    value="${Values[$column_index]}"
+
+   	# Convert NULL
+	if [[ "${value,,}" == "null" ]]; then
+	    value=""
+	fi
+
+	# Validate data type
+	if [[ -n "$value" ]]; then
+	    Value_check "$value" "$col_type" || exit 1
+	fi
+
+	# Validate constraints
+	case "${constraints^^}" in
+	    PK|PRIMARY\ KEY|PRIMARY_KEY)
+		PK_check "$data_file" "$((column_index + 1))" "$value" "$col_name" || exit 1
+		;;
+
+	    NOT\ NULL|NOT_NULL)
+		not_null_check "$value" || exit 1
+		;;
+
+	    UNIQUE)
+		if [[ -n "$value" ]]; then
+		    unique_check "$data_file" "$((column_index + 1))" "$value" "$col_name" || exit 1
+		fi
+		;;
+	esac
+
+    # Store converted value
+    Values[$column_index]="$value"
+
+    ((column_index++))
+
+done < "$meta_file"
+
+
+
+
+#-----------------------------------------------------
+# 7. Save record
+
+record=$(IFS='|'; echo "${Values[*]}")
+
+if ! printf '%s\n' "$record" >> "$data_file"; then
+    echo "Error: Failed to save record." >&2
+    exit 1
+fi
+
+echo "Record inserted successfully."
