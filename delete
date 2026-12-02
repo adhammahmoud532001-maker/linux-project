@@ -1,0 +1,121 @@
+#!/bin/bash
+
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+
+source "$Finder_file" || exit 1
+
+# Check command syntax
+if (( $# != 5 )); then
+    echo "Usage: ./delete table_name where pk_column = value" >&2
+    exit 1
+fi
+
+table="$1"
+where_word="${2,,}"
+pk_name="$3"
+operator="$4"
+pk_value="$5"
+
+# Validate WHERE syntax
+if [[ "$where_word" != "where" || "$operator" != "=" ]]; then
+    echo "Error: Expected: where primary_key = value." >&2
+    exit 1
+fi
+
+# Get active database
+db="$(activedb_getter)" || exit 1
+
+if [[ -z "$db" ]]; then
+    echo "Error: No active database." >&2
+    exit 1
+fi
+
+# Check table directory
+table_dir="${Data_dir}/${db}/tables/${table}"
+meta_file="${table_dir}/${table}.meta"
+data_file="${table_dir}/${table}.data"
+
+if [[ ! -d "$table_dir" ]]; then
+    echo "Error: Table '$table' does not exist." >&2
+    exit 1
+fi
+
+if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
+    echo "Error: Table files are missing." >&2
+    exit 1
+fi
+
+# Find the primary key column
+column_index=0
+pk_col=0
+pk_found=0
+
+while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
+
+    ((column_index++))
+
+    if [[ "$col_name" == "$pk_name" ]]; then
+        if [[ "${constraints^^}" == "PRIMARY_KEY" ]]; then
+            pk_col="$column_index"
+            pk_found=1
+        fi
+        break
+    fi
+
+done < "$meta_file"
+
+if (( ! pk_found )); then
+    echo "Error: '$pk_name' is not a primary key column." >&2
+    exit 1
+fi
+
+# Validate that the primary key value is not empty
+if [[ -z "$pk_value" || "${pk_value,,}" == "null" ]]; then
+    echo "Error: Primary key value cannot be NULL." >&2
+    exit 1
+fi
+
+# Create temporary file in the same directory
+temp_file="$(mktemp "${table_dir}/.${table}.data.XXXXXX")" || {
+    echo "Error: Could not create temporary file." >&2
+    exit 1
+}
+
+# Delete the matching record
+if ! awk -F'|' -v col="$pk_col" -v val="$pk_value" '
+    $0 == "" {
+        print
+        next
+    }
+
+    $col == val {
+        deleted++
+        next
+    }
+
+    {
+        print
+    }
+
+    END {
+        if (deleted == 0)
+            exit 1
+    }
+' "$data_file" > "$temp_file"; then
+
+    rm -f "$temp_file"
+    echo "Error: No record found with primary key '$pk_value'." >&2
+    exit 1
+fi
+
+# Replace original data file
+if ! mv "$temp_file" "$data_file"; then
+    rm -f "$temp_file"
+    echo "Error: Failed to update data file." >&2
+    exit 1
+fi
+
+echo "Record deleted successfully."
+
+
