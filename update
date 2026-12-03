@@ -3,13 +3,14 @@
 Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
 Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+Where_file="${Project_dir}/where"
 
 source "$Finder_file" || exit 1
 source "$Constraint_file" || exit 1
 
-
-if (( $# != 9 )); then
-    echo "Usage: ./update table_name set column = value where pk_column = value" >&2
+# Check UPDATE syntax
+if (( $# < 9 )); then
+    echo "Usage: ./update table_name set column = value where condition" >&2
     exit 1
 fi
 
@@ -19,13 +20,17 @@ update_col="$3"
 operator="$4"
 new_value="$5"
 where_word="${6,,}"
-pk_name="$7"
-where_operator="$8"
-pk_value="$9"
 
-if [[ "$set_word" != "set" || "$operator" != "=" ||
-      "$where_word" != "where" || "$where_operator" != "=" ]]; then
+if [[ "$set_word" != "set" || "$operator" != "=" || "$where_word" != "where" ]]; then
     echo "Error: Invalid UPDATE syntax." >&2
+    exit 1
+fi
+
+# Check WHERE conditions argument structure
+condition_count=$(( $# - 6 ))
+
+if (( (condition_count - 3) % 4 != 0 )); then
+    echo "Error: Invalid WHERE conditions." >&2
     exit 1
 fi
 
@@ -52,18 +57,16 @@ if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
     exit 1
 fi
 
-if [[ -z "$pk_value" || "${pk_value,,}" == "null" ]]; then
-    echo "Error: Primary key value cannot be NULL." >&2
+if [[ ! -f "$Where_file" ]]; then
+    echo "Error: WHERE script not found." >&2
     exit 1
 fi
 
-
+# Find update column information
 column_index=0
 update_col_num=0
-pk_col_num=0
 update_type=""
 update_constraints=""
-pk_found=0
 
 while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
 
@@ -73,13 +76,7 @@ while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
         update_col_num="$column_index"
         update_type="$col_type"
         update_constraints="${constraints^^}"
-    fi
-
-    if [[ "$col_name" == "$pk_name" ]]; then
-        if [[ "${constraints^^}" == "PRIMARY_KEY" ]]; then
-            pk_col_num="$column_index"
-            pk_found=1
-        fi
+        update_constraints="${update_constraints// /_}"
     fi
 
 done < "$meta_file"
@@ -89,76 +86,141 @@ if (( update_col_num == 0 )); then
     exit 1
 fi
 
-if (( ! pk_found )); then
-    echo "Error: '$pk_name' is not a primary key column." >&2
-    exit 1
+# Handle NULL
+if [[ "${new_value,,}" == "null" ]]; then
+    new_value=""
 fi
 
-
+# Validate value type
 if [[ -n "$new_value" ]]; then
     Value_check "$new_value" "$update_type" || exit 1
 fi
 
-
+# Validate NOT NULL and PRIMARY KEY
 case "$update_constraints" in
-    NOT_NULL|NOT\ NULL|PK|PRIMARY_KEY|PRIMARY\ KEY)
+    NOT_NULL|PK|PRIMARY_KEY)
         not_null_check "$new_value" || exit 1
         ;;
 esac
 
-# Check that the target record exists exactly once
-match_count=$(awk -F'|' -v col="$pk_col_num" -v val="$pk_value" '
-    $0 != "" && $col == val { count++ }
-    END { print count+0 }
-' "$data_file")
+# Prepare active table state
+state_file="${Data_dir}/.activetable"
+where_out="${Data_dir}/.where_rows"
+
+state_backup="$(mktemp)" || exit 1
+had_state=0
+state_changed=0
+temp_file=""
+
+if [[ -f "$state_file" ]]; then
+    cp "$state_file" "$state_backup" || exit 1
+    had_state=1
+fi
+
+# Restore previous active table and clean temporary files
+cleanup() {
+    if (( state_changed )); then
+        if (( had_state )); then
+            cp "$state_backup" "$state_file"
+        else
+            rm -f "$state_file"
+        fi
+    fi
+
+    rm -f "$state_backup"
+
+    if [[ -n "$temp_file" ]]; then
+        rm -f "$temp_file"
+    fi
+}
+
+trap cleanup EXIT
+
+# Set the table for the WHERE script
+printf '%s\n' "$data_file" > "$state_file" || exit 1
+state_changed=1
+
+# Execute existing WHERE script
+rm -f "$where_out"
+
+shift 6
+
+if ! bash "$Where_file" "$@"; then
+    echo "Error: WHERE execution failed." >&2
+    exit 1
+fi
+
+if [[ ! -f "$where_out" ]]; then
+    echo "Error: WHERE output was not created." >&2
+    exit 1
+fi
+
+# Count matching records
+match_count=$(awk '$0 != "" { count++ } END { print count+0 }' "$where_out")
 
 if (( match_count == 0 )); then
-    echo "Error: No record found with primary key '$pk_value'." >&2
+    echo "Error: No matching records found." >&2
     exit 1
 fi
 
-if (( match_count > 1 )); then
-    echo "Error: Primary key is not unique in the data file." >&2
-    exit 1
-fi
-
-# Validate UNIQUE and PRIMARY KEY against other records
+# Check UNIQUE and PRIMARY KEY constraints
 case "$update_constraints" in
-    UNIQUE|PK|PRIMARY_KEY|PRIMARY\ KEY)
+    UNIQUE|PK|PRIMARY_KEY)
+
         if [[ -n "$new_value" ]]; then
+
             if awk -F'|' \
-                -v pk_col="$pk_col_num" \
-                -v pk_val="$pk_value" \
                 -v col="$update_col_num" \
                 -v val="$new_value" '
-                $0 != "" && $pk_col != pk_val && $col == val {
-                    found = 1
-                    exit
+                FNR == NR {
+                    if ($0 != "")
+                        selected[$0]++
+                    next
                 }
-                END { exit !found }
-            ' "$data_file"; then
+
+                $0 != "" {
+                    if (selected[$0] > 0) {
+                        selected[$0]--
+                        selected_count++
+                    }
+                    else if ($col == val) {
+                        duplicate = 1
+                    }
+                }
+
+                END {
+                    if (selected_count > 1 || duplicate)
+                        exit 0
+                    exit 1
+                }
+            ' "$where_out" "$data_file"; then
+
                 echo "Error: Duplicate value '$new_value' in column '$update_col'." >&2
                 exit 1
             fi
+
         fi
         ;;
 esac
 
-# Create temporary file
-temp_file="$(mktemp "${table_dir}/.${table}.data.XXXXXX")" || {
-    echo "Error: Could not create temporary file." >&2
-    exit 1
-}
+# Create temporary data file
+temp_file="$(mktemp "${table_dir}/.${table}.data.XXXXXX")" || exit 1
 
-# Update matching record
+# Update matching records
 if ! awk -F'|' -v OFS='|' \
-    -v pk_col="$pk_col_num" \
-    -v pk_val="$pk_value" \
     -v col="$update_col_num" \
     -v new_val="$new_value" '
+
+    FNR == NR {
+        if ($0 != "")
+            selected[$0]++
+        next
+    }
+
     {
-        if ($pk_col == pk_val) {
+        if (selected[$0] > 0) {
             $(col) = new_val
+            selected[$0]--
             updated++
         }
 
@@ -166,21 +228,22 @@ if ! awk -F'|' -v OFS='|' \
     }
 
     END {
-        if (updated != 1)
+        if (updated == 0)
             exit 1
     }
-' "$data_file" > "$temp_file"; then
 
-    rm -f "$temp_file"
-    echo "Error: Failed to update record." >&2
+' "$where_out" "$data_file" > "$temp_file"; then
+
+    echo "Error: Failed to update records." >&2
     exit 1
 fi
 
-# Replace original file
+# Replace original data file
 if ! mv "$temp_file" "$data_file"; then
-    rm -f "$temp_file"
     echo "Error: Failed to save updated data." >&2
     exit 1
 fi
 
-echo "Record updated successfully."
+temp_file=""
+
+echo "Records updated successfully."
