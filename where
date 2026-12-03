@@ -43,7 +43,10 @@ if [[ ! -f "$meta_file" ]]; then
   exit 1
 fi
 
-awk -F'|' -v meta_file="$meta_file" -v data_file="$data_file" '
+where_out="${Data_dir}/.where_rows"
+: > "$where_out"
+
+awk -F'|' -v meta_file="$meta_file" -v data_file="$data_file" -v out_file="$where_out" '
 function normal_operand(operand,    o) {
   o = tolower(operand)
   if (o == "eq" || o == "==") return "="
@@ -168,7 +171,7 @@ $0 == "" { next }
   }
 
   if (or_acc || and_acc) {
-    print $0
+    print $0 > out_file
   }
 }
 ' "$@"

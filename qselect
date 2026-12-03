@@ -1,0 +1,129 @@
+#!/bin/bash
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+From_script="${From_script:-${Project_dir}/from}"
+Where_script="${Where_script:-${Project_dir}/where}"
+source "$Finder_file" || return 1 2>/dev/null || exit 1
+source "$Constraint_file" || return 1 2>/dev/null || exit 1
+
+if [[ "$#" -eq 0 ]]; then
+  echo "Error: qselect expects at least a column list or '*'." >&2
+  exit 1
+fi
+
+columns=""
+table=""
+where_args=()
+state="cols"
+
+for arg in "$@"; do
+  lower="${arg,,}"
+  case "$state" in
+    cols)
+      if [[ "$lower" == "from" ]]; then
+        state="table"
+      else
+        columns="$arg"
+      fi
+      ;;
+    table)
+      if [[ -z "$table" ]]; then
+        table="$arg"
+        state="after_table"
+      else
+        echo "Error: unexpected argument '$arg' after table '$table'." >&2
+        exit 1
+      fi
+      ;;
+    after_table)
+      if [[ "$lower" == "where" && "${#where_args[@]}" -eq 0 ]]; then
+        state="where"
+      else
+        echo "Error: expected a where-condition after table '$table', got '$arg'." >&2
+        exit 1
+      fi
+      ;;
+    where)
+      where_args+=("$arg")
+      ;;
+  esac
+done
+
+if [[ -z "$columns" ]]; then
+  echo "Error: no columns specified before 'from'." >&2
+  exit 1
+fi
+
+if [[ "$state" == "table" || ( "$state" != "cols" && -z "$table" ) ]]; then
+  echo "Error: expected a table name after 'from'." >&2
+  exit 1
+fi
+
+if [[ "$state" == "where" && "${#where_args[@]}" -eq 0 ]]; then
+  echo "Error: expected filter condition after 'where'." >&2
+  exit 1
+fi
+
+"$From_script" "$table"
+
+state_file="${Data_dir}/.activetable"
+if [[ ! -f "$state_file" ]]; then
+  echo "Error: active table file not found." >&2
+  exit 1
+fi
+
+data_file="$(<"$state_file")"
+meta_file="${data_file%.data}.meta"
+
+if [[ ! -f "$data_file" || ! -f "$meta_file" ]]; then
+  echo "Error: missing data or metadata file for active table." >&2
+  exit 1
+fi
+
+where_out="${Data_dir}/.where_rows"
+if [[ "${#where_args[@]}" -gt 0 ]]; then
+  "$Where_script" "${where_args[@]}"
+  output_rows="$where_out"
+else
+  output_rows="$data_file"
+fi
+
+if [[ ! -f "$output_rows" ]]; then
+  echo "Error: output_rows file not found: '$output_rows'" >&2
+  exit 1
+fi
+
+if [[ "$columns" == "*" ]]; then
+  index_list="$(awk -F'|' 'NF >= 1 && $1 != "" { printf "%s%d", (n++ ? "," : ""), NR }' "$meta_file")"
+  header_list="$(awk -F'|' 'NF >= 1 && $1 != "" { printf "%s%s", (n++ ? "|" : ""), $1 }' "$meta_file")"
+else
+  IFS=',' read -ra reqs <<< "$columns"
+  index_list=""
+  header_list=""
+  for col in "${reqs[@]}"; do
+    index="$(awk -F'|' -v target="$col" 'NF >= 1 && $1 == target { print NR; exit }' "$meta_file")"
+    if [[ -z "$index" ]]; then
+      echo "Error: unknown column: $col" >&2
+      exit 2
+    fi
+    index_list="${index_list:+${index_list},}${index}"
+    header_list="${header_list:+${header_list}|}${col}"
+  done
+fi
+
+awk -F'|' -v cols="$index_list" -v header="$header_list" '
+BEGIN {
+  n = split(cols, index_arr, ",")
+  print header
+}
+$0 == "" { next }
+{
+  out = ""
+  for (i = 1; i <= n; i++) {
+    val = (index_arr[i] <= NF ? $index_arr[i] : "")
+    out = out (i > 1 ? "|" : "") val
+  }
+  print out
+}
+' "$output_rows"
