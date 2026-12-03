@@ -24,4 +24,6 @@ if [[ ! -d "$table_dir" || ! -f "$data_file" || ! -f "$meta_file" ]]; then
   exit 1
 fi
 
+state_file="${Data_dir}/.activetable"
+printf '%s\n' "$data_file" > "$state_file"
 printf '%s\n' "$data_file"

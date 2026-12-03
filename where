@@ -5,4 +5,170 @@ Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
 source "$Finder_file" || return 1 2>/dev/null || exit 1
 source "$Constraint_file" || return 1 2>/dev/null || exit 1
 
+if [[ "$#" -lt 3 ]]; then
+  echo "Error: where expects at least a column name, an operator, and a value." >&2
+  exit 1
+fi
 
+arg_count="$#"
+if (( (arg_count - 3) % 4 != 0 )); then
+  echo "Error: invalid syntax." >&2
+  exit 1
+fi
+
+for (( i = 4; i <= arg_count; i += 4 )); do
+  conn="${!i}"
+  conn_lc="${conn,,}"
+  if [[ "$conn_lc" != "and" && "$conn_lc" != "or" ]]; then
+    echo "Error: expected 'and' or 'or', got '$conn'." >&2
+    exit 1
+  fi
+done
+
+state_file="${Data_dir}/.activetable"
+if [[ ! -f "$state_file" ]]; then
+  echo "Error: no active table set. Run 'from <table>' first." >&2
+  exit 1
+fi
+
+data_file="$(<"$state_file")"
+if [[ -z "$data_file" || ! -f "$data_file" ]]; then
+  echo "Error: data file not found: '$data_file'" >&2
+  exit 1
+fi
+
+meta_file="${data_file%.data}.meta"
+if [[ ! -f "$meta_file" ]]; then
+  echo "Error: metadata file not found: '$meta_file'" >&2
+  exit 1
+fi
+
+awk -F'|' -v meta_file="$meta_file" -v data_file="$data_file" '
+function normal_operand(operand,    o) {
+  o = tolower(operand)
+  if (o == "eq" || o == "==") return "="
+  if (o == "ne") return "!="
+  if (o == "gt") return ">"
+  if (o == "lt") return "<"
+  if (o == "ge") return ">="
+  if (o == "le") return "<="
+  if (o == "like") return "~"
+  return operand
+}
+
+function order_operand(noperand) {
+  return (noperand == ">" || noperand == "<" || noperand == ">=" || noperand == "<=")
+}
+
+function num_type(t,    lt) {
+  lt = tolower(t)
+  return (lt == "int" || lt == "float")
+}
+
+function num_val(x) {
+  return (x ~ /^-?[0-9]+(\.[0-9]+)?$/)
+}
+
+function eval_clause(target, val, col_type, operand,    noperand) {
+  noperand = normal_operand(operand)
+
+  if (noperand == "=")  return (target == val)
+  if (noperand == "!=") return (target != val)
+  if (noperand == "~")  return (target ~ val)
+
+  if (order_operand(noperand)) {
+    if (num_type(col_type)) {
+      if (!num_val(val)) {
+        print "Error: invalid numeric literal \x27" val "\x27 for " col_type " column." > "/dev/stderr"
+        exit 4
+      }
+      if (!num_val(target)) {
+        print "Error: non-numeric value \x27" target "\x27 in " col_type " column." > "/dev/stderr"
+        exit 5
+      }
+      if (noperand == ">")  return ((target + 0) >  (val + 0))
+      if (noperand == "<")  return ((target + 0) <  (val + 0))
+      if (noperand == ">=") return ((target + 0) >= (val + 0))
+      if (noperand == "<=") return ((target + 0) <= (val + 0))
+    } else {
+      if (noperand == ">")  return (target >  val)
+      if (noperand == "<")  return (target <  val)
+      if (noperand == ">=") return (target >= val)
+      if (noperand == "<=") return (target <= val)
+    }
+  }
+
+  print "Error: unsupported operator: " operand > "/dev/stderr"
+  exit 3
+}
+
+BEGIN {
+  n_tokens = ARGC - 1
+  n_clauses = 0
+
+  for (idx = 1; idx <= n_tokens; ) {
+    n_clauses++
+    c_col[n_clauses]     = ARGV[idx]
+    c_operand[n_clauses] = ARGV[idx + 1]
+    c_val[n_clauses]     = ARGV[idx + 2]
+    idx += 3
+
+    if (idx <= n_tokens) {
+      c_conn[n_clauses] = tolower(ARGV[idx])
+      idx += 1
+    } else {
+      c_conn[n_clauses] = ""
+    }
+  }
+
+  for (i = 1; i < ARGC; i++) ARGV[i] = ""
+
+  col_count = 0
+  for (; (getline line < meta_file) > 0; ) {
+    if (line ~ /^[[:space:]]*$/) continue
+    n_fields = split(line, parts, "|")
+    if (n_fields >= 1 && parts[1] != "") {
+      col_count++
+      col_idx[parts[1]] = col_count
+      col_type[parts[1]] = (n_fields >= 2 ? parts[2] : "")
+    }
+  }
+  close(meta_file)
+
+  for (c = 1; c <= n_clauses; c++) {
+    if (!(c_col[c] in col_idx)) {
+      print "Error: unknown column: " c_col[c] > "/dev/stderr"
+      exit 2
+    }
+    noperand = normal_operand(c_operand[c])
+    if (order_operand(noperand) && num_type(col_type[c_col[c]]) && !num_val(c_val[c])) {
+      print "Error: invalid numeric literal \x27" c_val[c] "\x27 for " col_type[c_col[c]] " column." > "/dev/stderr"
+      exit 4
+    }
+  }
+
+  ARGV[1] = data_file
+  ARGC = 2
+}
+
+$0 == "" { next }
+
+{
+  or_acc = 0
+  and_acc = eval_clause($col_idx[c_col[1]], c_val[1], col_type[c_col[1]], c_operand[1])
+
+  for (c = 2; c <= n_clauses; c++) {
+    res = eval_clause($col_idx[c_col[c]], c_val[c], col_type[c_col[c]], c_operand[c])
+    if (c_conn[c - 1] == "and") {
+      and_acc = (and_acc && res)
+    } else {
+      or_acc = (or_acc || and_acc)
+      and_acc = res
+    }
+  }
+
+  if (or_acc || and_acc) {
+    print $0
+  }
+}
+' "$@"
