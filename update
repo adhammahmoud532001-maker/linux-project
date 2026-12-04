@@ -1,0 +1,252 @@
+<<<<<<< HEAD
+=======
+#!/bin/bash
+
+Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
+Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
+Where_file="${Project_dir}/where"
+
+source "$Finder_file" || exit 1
+source "$Constraint_file" || exit 1
+
+# Check UPDATE syntax
+if (( $# < 9 )); then
+    echo "Usage: ./update table_name set column = value where condition" >&2
+    exit 1
+fi
+
+table="$1"
+set_word="${2,,}"
+update_col="$3"
+operator="$4"
+new_value="$5"
+where_word="${6,,}"
+
+if [[ "$set_word" != "set" || "$operator" != "=" || "$where_word" != "where" ]]; then
+    echo "Error: Invalid UPDATE syntax." >&2
+    exit 1
+fi
+
+# Check WHERE conditions argument structure
+condition_count=$(( $# - 6 ))
+
+if (( (condition_count - 3) % 4 != 0 )); then
+    echo "Error: Invalid WHERE conditions." >&2
+    exit 1
+fi
+
+# Get active database
+db="$(activedb_getter)" || exit 1
+
+if [[ -z "$db" ]]; then
+    echo "Error: No active database." >&2
+    exit 1
+fi
+
+# Locate table files
+table_dir="${Data_dir}/${db}/tables/${table}"
+meta_file="${table_dir}/${table}.meta"
+data_file="${table_dir}/${table}.data"
+
+if [[ ! -d "$table_dir" ]]; then
+    echo "Error: Table '$table' does not exist." >&2
+    exit 1
+fi
+
+if [[ ! -f "$meta_file" || ! -f "$data_file" ]]; then
+    echo "Error: Table files are missing." >&2
+    exit 1
+fi
+
+if [[ ! -f "$Where_file" ]]; then
+    echo "Error: WHERE script not found." >&2
+    exit 1
+fi
+
+# Find update column information
+column_index=0
+update_col_num=0
+update_type=""
+update_constraints=""
+
+while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
+
+    ((column_index++))
+
+    if [[ "$col_name" == "$update_col" ]]; then
+        update_col_num="$column_index"
+        update_type="$col_type"
+        update_constraints="${constraints^^}"
+        update_constraints="${update_constraints// /_}"
+    fi
+
+done < "$meta_file"
+
+if (( update_col_num == 0 )); then
+    echo "Error: Unknown column '$update_col'." >&2
+    exit 1
+fi
+
+# Handle NULL
+if [[ "${new_value,,}" == "null" ]]; then
+    new_value=""
+fi
+
+# Validate value type
+if [[ -n "$new_value" ]]; then
+    Value_check "$new_value" "$update_type" || exit 1
+fi
+
+# Validate NOT NULL and PRIMARY KEY
+case "$update_constraints" in
+    NOT_NULL|PK|PRIMARY_KEY)
+        not_null_check "$new_value" || exit 1
+        ;;
+esac
+
+# Prepare active table state
+state_file="${Data_dir}/.activetable"
+where_out="${Data_dir}/.where_rows"
+
+state_backup="$(mktemp)" || exit 1
+had_state=0
+state_changed=0
+temp_file=""
+
+if [[ -f "$state_file" ]]; then
+    cp "$state_file" "$state_backup" || exit 1
+    had_state=1
+fi
+
+# Restore previous active table and clean temporary files
+cleanup() {
+    if (( state_changed )); then
+        if (( had_state )); then
+            cp "$state_backup" "$state_file"
+        else
+            rm -f "$state_file"
+        fi
+    fi
+
+    rm -f "$state_backup"
+
+    if [[ -n "$temp_file" ]]; then
+        rm -f "$temp_file"
+    fi
+}
+
+trap cleanup EXIT
+
+# Set the table for the WHERE script
+printf '%s\n' "$data_file" > "$state_file" || exit 1
+state_changed=1
+
+# Execute existing WHERE script
+rm -f "$where_out"
+
+shift 6
+
+if ! bash "$Where_file" "$@"; then
+    echo "Error: WHERE execution failed." >&2
+    exit 1
+fi
+
+if [[ ! -f "$where_out" ]]; then
+    echo "Error: WHERE output was not created." >&2
+    exit 1
+fi
+
+# Count matching records
+match_count=$(awk '$0 != "" { count++ } END { print count+0 }' "$where_out")
+
+if (( match_count == 0 )); then
+    echo "Error: No matching records found." >&2
+    exit 1
+fi
+
+# Check UNIQUE and PRIMARY KEY constraints
+case "$update_constraints" in
+    UNIQUE|PK|PRIMARY_KEY)
+
+        if [[ -n "$new_value" ]]; then
+
+            if awk -F'|' \
+                -v col="$update_col_num" \
+                -v val="$new_value" '
+                FNR == NR {
+                    if ($0 != "")
+                        selected[$0]++
+                    next
+                }
+
+                $0 != "" {
+                    if (selected[$0] > 0) {
+                        selected[$0]--
+                        selected_count++
+                    }
+                    else if ($col == val) {
+                        duplicate = 1
+                    }
+                }
+
+                END {
+                    if (selected_count > 1 || duplicate)
+                        exit 0
+                    exit 1
+                }
+            ' "$where_out" "$data_file"; then
+
+                echo "Error: Duplicate value '$new_value' in column '$update_col'." >&2
+                exit 1
+            fi
+
+        fi
+        ;;
+esac
+
+# Create temporary data file
+temp_file="$(mktemp "${table_dir}/.${table}.data.XXXXXX")" || exit 1
+
+# Update matching records
+if ! awk -F'|' -v OFS='|' \
+    -v col="$update_col_num" \
+    -v new_val="$new_value" '
+
+    FNR == NR {
+        if ($0 != "")
+            selected[$0]++
+        next
+    }
+
+    {
+        if (selected[$0] > 0) {
+            $(col) = new_val
+            selected[$0]--
+            updated++
+        }
+
+        print
+    }
+
+    END {
+        if (updated == 0)
+            exit 1
+    }
+
+' "$where_out" "$data_file" > "$temp_file"; then
+
+    echo "Error: Failed to update records." >&2
+    exit 1
+fi
+
+# Replace original data file
+if ! mv "$temp_file" "$data_file"; then
+    echo "Error: Failed to save updated data." >&2
+    exit 1
+fi
+
+temp_file=""
+
+echo "Records updated successfully."
+>>>>>>> ce5c87753182c194b3239fb97024b27e98451941
