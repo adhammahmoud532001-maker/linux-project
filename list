@@ -22,22 +22,22 @@ print_meta_row() {
     return 1
   fi
 
-  awk -F'|' -v tbl="$tbl_name" '
-    NF >= 1 && $1 != "" {
-      col = $1
-      if (NF >= 3 && tolower($3) == "pk") {
-        col = col "[PK]"
-      }
-      cols = cols (n++ ? "|" : "") col
+awk -F'|' -v tbl="$tbl_name" '
+  NF >= 1 && $1 != "" {
+    col = $1
+    if (NF >= 3 && $3 != "") {
+      col = col "[" $3 "]"
     }
-    END {
-      if (cols != "") {
-        printf "%s:%s\n", tbl, cols
-      } else {
-        printf "%s:\n", tbl
-      }
+    cols = cols (n++ ? "|" : "") col
+  }
+  END {
+    if (cols != "") {
+      printf "%s:%s\n", tbl, cols
+    } else {
+      printf "%s:\n", tbl
     }
-  ' "$meta_path"
+  }
+' "$meta_path"
 }
 
 list_databases() {
