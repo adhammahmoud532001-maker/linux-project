@@ -17,10 +17,10 @@ if (( (arg_count - 3) % 4 != 0 )); then
 fi
 
 for (( i = 4; i <= arg_count; i += 4 )); do
-  conn="${!i}"
-  conn_lc="${conn,,}"
-  if [[ "$conn_lc" != "and" && "$conn_lc" != "or" ]]; then
-    echo "Error: expected 'and' or 'or', got '$conn'." >&2
+  connector="${!i}"
+  lower_conn="${connector,,}"
+  if [[ "$lower_conn" != "and" && "$lower_conn" != "or" ]]; then
+    echo "Error: expected 'and' or 'or', got '$connector'." >&2
     exit 1
   fi
 done
@@ -43,126 +43,117 @@ if [[ ! -f "$meta_file" ]]; then
   exit 1
 fi
 
-where_out="${Data_dir}/.where_rows"
-: > "$where_out"
+statements=$(( (arg_count + 1) / 4 ))
+idx_list=""
+type_list=""
+op_list=""
+val_list=""
+connector_list=""
 
-awk -F'|' -v meta_file="$meta_file" -v data_file="$data_file" -v out_file="$where_out" '
-function normal_operand(operand,    o) {
-  o = tolower(operand)
-  if (o == "eq" || o == "==") return "="
-  if (o == "ne") return "!="
-  if (o == "gt") return ">"
-  if (o == "lt") return "<"
-  if (o == "ge") return ">="
-  if (o == "le") return "<="
-  if (o == "like") return "~"
-  return operand
-}
+for (( c = 1; c <= statements; c++ )); do
+  base=$(( (c - 1) * 4 ))
+  col="${!((base + 1))}"
+  raw_op="${!((base + 2))}"
+  val="${!((base + 3))}"
+  if (( c < statements )); then
+    connector="${!((base + 4))}"
+    connector="${connector,,}"
+  else
+    connector=""
+  fi
 
-function order_operand(noperand) {
-  return (noperand == ">" || noperand == "<" || noperand == ">=" || noperand == "<=")
-}
+  meta_line="$(awk -F'|' -v target="$col" 'NF >= 1 && $1 == target { printf "%d|%s", NR, (NF >= 2 ? $2 : ""); exit }' "$meta_file")"
+  if [[ -z "$meta_line" ]]; then
+    echo "Error: unknown column: $col" >&2
+    exit 2
+  fi
 
-function num_type(t,    lt) {
-  lt = tolower(t)
-  return (lt == "int" || lt == "float")
-}
+  IFS='|' read -r col_idx col_type <<< "$meta_line"
 
-function num_val(x) {
-  return (x ~ /^-?[0-9]+(\.[0-9]+)?$/)
-}
+  lower_op="${raw_op,,}"
+  case "$lower_op" in
+    eq|"==") op="=" ;;
+    ne)       op="!=" ;;
+    gt)       op=">" ;;
+    lt)       op="<" ;;
+    ge)       op=">=" ;;
+    le)       op="<=" ;;
+    like)     op="~" ;;
+    "="|"!="|">"|"<"|">="|"<="|"~") op="$lower_op" ;;
+    *)
+      echo "Error: unsupported operator: $raw_op" >&2
+      exit 3
+      ;;
+  esac
 
-function eval_clause(target, val, col_type, operand,    noperand) {
-  noperand = normal_operand(operand)
-
-  if (noperand == "=")  return (target == val)
-  if (noperand == "!=") return (target != val)
-  if (noperand == "~")  return (target ~ val)
-
-  if (order_operand(noperand)) {
-    if (num_type(col_type)) {
-      if (!num_val(val)) {
-        print "Error: invalid numeric literal \x27" val "\x27 for " col_type " column." > "/dev/stderr"
-        exit 4
-      }
-      if (!num_val(target)) {
-        print "Error: non-numeric value \x27" target "\x27 in " col_type " column." > "/dev/stderr"
-        exit 5
-      }
-      if (noperand == ">")  return ((target + 0) >  (val + 0))
-      if (noperand == "<")  return ((target + 0) <  (val + 0))
-      if (noperand == ">=") return ((target + 0) >= (val + 0))
-      if (noperand == "<=") return ((target + 0) <= (val + 0))
-    } else {
-      if (noperand == ">")  return (target >  val)
-      if (noperand == "<")  return (target <  val)
-      if (noperand == ">=") return (target >= val)
-      if (noperand == "<=") return (target <= val)
-    }
-  }
-
-  print "Error: unsupported operator: " operand > "/dev/stderr"
-  exit 3
-}
-
-BEGIN {
-  n_tokens = ARGC - 1
-  n_clauses = 0
-
-  for (idx = 1; idx <= n_tokens; ) {
-    n_clauses++
-    c_col[n_clauses]     = ARGV[idx]
-    c_operand[n_clauses] = ARGV[idx + 1]
-    c_val[n_clauses]     = ARGV[idx + 2]
-    idx += 3
-
-    if (idx <= n_tokens) {
-      c_conn[n_clauses] = tolower(ARGV[idx])
-      idx += 1
-    } else {
-      c_conn[n_clauses] = ""
-    }
-  }
-
-  for (i = 1; i < ARGC; i++) ARGV[i] = ""
-
-  col_count = 0
-  for (; (getline line < meta_file) > 0; ) {
-    if (line ~ /^[[:space:]]*$/) continue
-    n_fields = split(line, parts, "|")
-    if (n_fields >= 1 && parts[1] != "") {
-      col_count++
-      col_idx[parts[1]] = col_count
-      col_type[parts[1]] = (n_fields >= 2 ? parts[2] : "")
-    }
-  }
-  close(meta_file)
-
-  for (c = 1; c <= n_clauses; c++) {
-    if (!(c_col[c] in col_idx)) {
-      print "Error: unknown column: " c_col[c] > "/dev/stderr"
-      exit 2
-    }
-    noperand = normal_operand(c_operand[c])
-    if (order_operand(noperand) && num_type(col_type[c_col[c]]) && !num_val(c_val[c])) {
-      print "Error: invalid numeric literal \x27" c_val[c] "\x27 for " col_type[c_col[c]] " column." > "/dev/stderr"
+  lower_type="${col_type,,}"
+  if [[ ( "$op" == ">" || "$op" == "<" || "$op" == ">=" || "$op" == "<=" ) && ( "$lower_type" == "int" || "$lower_type" == "float" ) ]]; then
+    if [[ ! "$val" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
+      echo "Error: invalid numeric literal '$val' for $col_type column." >&2
       exit 4
-    }
-  }
+    fi
+  fi
 
-  ARGV[1] = data_file
-  ARGC = 2
+  idx_list="${idx_list:+${idx_list},}${col_idx}"
+  type_list="${type_list:+${type_list}|}${col_type}"
+  op_list="${op_list:+${op_list}|}${op}"
+  val_list="${val_list:+${val_list}|}${val}"
+  connector_list="${connector_list:+${connector_list}|}${connector}"
+done
+
+where_out="${Data_dir}/.where_rows"
+
+awk -F'|' -v n="$statements" \
+  -v idxs="$idx_list" \
+  -v types="$type_list" \
+  -v ops="$op_list" \
+  -v vals="$val_list" \
+  -v connectors="$connector_list" \
+  -v out_file="$where_out" '
+BEGIN {
+  split(idxs, idx_arr, ",")
+  split(types, type_arr, "|")
+  split(ops, op_arr, "|")
+  split(vals, val_arr, "|")
+  split(connectors, connector_arr, "|")
 }
-
 $0 == "" { next }
-
 {
   or_acc = 0
-  and_acc = eval_clause($col_idx[c_col[1]], c_val[1], col_type[c_col[1]], c_operand[1])
+  and_acc = 0
 
-  for (c = 2; c <= n_clauses; c++) {
-    res = eval_clause($col_idx[c_col[c]], c_val[c], col_type[c_col[c]], c_operand[c])
-    if (c_conn[c - 1] == "and") {
+  for (c = 1; c <= n; c++) {
+    target = (idx_arr[c] <= NF ? $idx_arr[c] : "")
+    op = op_arr[c]
+    val = val_arr[c]
+    t = tolower(type_arr[c])
+
+    if (op == "=")       res = (target == val)
+    else if (op == "!=")  res = (target != val)
+    else if (op == "~")   res = (target ~ val)
+    else {
+      if (t == "int" || t == "float") {
+        if (target !~ /^-?[0-9]+(\.[0-9]+)?$/) {
+          print "Error: non-numeric value \x27" target "\x27 in " type_arr[c] " column." > "/dev/stderr"
+          exit 5
+        }
+        num_t = target + 0
+        num_v = val + 0
+        if (op == ">")       res = (num_t > num_v)
+        else if (op == "<")  res = (num_t < num_v)
+        else if (op == ">=") res = (num_t >= num_v)
+        else if (op == "<=") res = (num_t <= num_v)
+      } else {
+        if (op == ">")       res = (target > val)
+        else if (op == "<")  res = (target < val)
+        else if (op == ">=") res = (target >= val)
+        else if (op == "<=") res = (target <= val)
+      }
+    }
+
+    if (c == 1) {
+      and_acc = res
+    } else if (connector_arr[c - 1] == "and") {
       and_acc = (and_acc && res)
     } else {
       or_acc = (or_acc || and_acc)
@@ -170,8 +161,6 @@ $0 == "" { next }
     }
   }
 
-  if (or_acc || and_acc) {
-    print $0 > out_file
-  }
+  if (or_acc || and_acc) print $0 > out_file
 }
-' "$@"
+' "$data_file" > /dev/null

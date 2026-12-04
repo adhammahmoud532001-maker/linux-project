@@ -8,7 +8,7 @@ source "$Finder_file" || return 1 2>/dev/null || exit 1
 source "$Constraint_file" || return 1 2>/dev/null || exit 1
 
 if [[ "$#" -eq 0 ]]; then
-  echo "Error: qselect expects at least a column list or '*'." >&2
+  echo "Error: qselect expects at least a column list or '*' with a from ." >&2
   exit 1
 fi
 
@@ -16,12 +16,14 @@ columns=""
 table=""
 where_args=()
 state="cols"
+from_flag=0
 
 for arg in "$@"; do
   lower="${arg,,}"
   case "$state" in
     cols)
       if [[ "$lower" == "from" ]]; then
+        from_flag=1
         state="table"
       else
         columns="$arg"
@@ -55,6 +57,11 @@ if [[ -z "$columns" ]]; then
   exit 1
 fi
 
+if (( ! from_flag )); then
+  echo "Error: missing 'from' clause." >&2
+  exit 1
+fi
+
 if [[ "$state" == "table" || ( "$state" != "cols" && -z "$table" ) ]]; then
   echo "Error: expected a table name after 'from'." >&2
   exit 1
@@ -83,7 +90,7 @@ fi
 
 where_out="${Data_dir}/.where_rows"
 if [[ "${#where_args[@]}" -gt 0 ]]; then
-  "$Where_script" "${where_args[@]}"
+  "$Where_script" "${where_args[@]}" || exit $?
   output_rows="$where_out"
 else
   output_rows="$data_file"
@@ -115,10 +122,14 @@ fi
 awk -F'|' -v cols="$index_list" -v header="$header_list" '
 BEGIN {
   n = split(cols, index_arr, ",")
-  print header
+  printed_header = 0
 }
 $0 == "" { next }
 {
+  if (!printed_header) {
+    print header
+    printed_header = 1
+  }
   out = ""
   for (i = 1; i <= n; i++) {
     val = (index_arr[i] <= NF ? $index_arr[i] : "")
