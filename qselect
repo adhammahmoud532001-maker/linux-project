@@ -72,7 +72,7 @@ if [[ "$state" == "where" && "${#where_args[@]}" -eq 0 ]]; then
   exit 1
 fi
 
-"$From_script" "$table"
+"$From_script" "$table" || exit $?
 
 state_file="${Data_dir}/.activetable"
 if [[ ! -f "$state_file" ]]; then

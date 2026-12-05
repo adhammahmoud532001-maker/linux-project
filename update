@@ -1,5 +1,4 @@
-<<<<<<< HEAD
-=======
+
 #!/bin/bash
 
 Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -249,4 +248,4 @@ fi
 temp_file=""
 
 echo "Records updated successfully."
->>>>>>> ce5c87753182c194b3239fb97024b27e98451941
+

@@ -1,5 +1,4 @@
 #!/bin/bash
-
 Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${Project_dir}/lib/finder" || exit 1
 source "${Project_dir}/lib/constraint" || exit 1
@@ -14,88 +13,147 @@ run_use() {
     db="$(zenity --entry --title="Use Database" --text="Database name:")" || return
     [[ -z "$db" ]] && return
     if out="$("${Project_dir}/use" "$db" 2>&1)"; then
-        zenity --info --title="Use Database" --text="Active DB: $db"
+        zenity --no-markup --info --title="Use Database" --text="Active DB: $db"
     else
-        zenity --error --title="Use Database" --text="$out"
+        zenity --no-markup --error --title="Use Database" --text="$out"
     fi
 }
 
-run_create() {
-    local form kind target out
-    form="$(zenity --forms --title="Create" --separator="|" \
-        --add-combo="Type" --combo-values="database!table" \
-        --add-entry="Name")" || return
+choose_create_drop_kind() {
+    local action_title="$1"
+    zenity --list \
+        --title="$action_title" \
+        --text="Select object type:" \
+        --column="Type" \
+        "database" \
+        "table" \
+        --height=200
+}
 
-    IFS='|' read -r kind target <<< "$form"
-    [[ -z "$kind" || -z "$target" ]] && return
+run_create() {
+    local kind target out
+
+    kind="$(choose_create_drop_kind "Create")" || return
+    [[ -z "$kind" ]] && return
+
+    target="$(zenity --entry \
+        --title="Create ${kind^}" \
+        --text="Enter $kind name:")" || return
+    [[ -z "$target" ]] && return
 
     if [[ "${kind,,}" == "table" ]]; then
         if command -v gnome-terminal >/dev/null 2>&1; then
             gnome-terminal --wait -- "${Project_dir}/create" table "$target"
-        elif command -v xterm >/dev/null 2>&1; then
-            xterm -e "${Project_dir}/create" table "$target"
         else
-            out="$("${Project_dir}/create" table "$target" 2>&1)"
-            zenity --info --title="Create Table" --text="$out"
+            if out="$("${Project_dir}/create" table "$target" 2>&1)"; then
+                zenity --no-markup --info --title="Create Table" --text="$out"
+            else
+                zenity --no-markup --error --title="Create Table" --text="$out"
+            fi
         fi
     else
         if out="$("${Project_dir}/create" "$kind" "$target" 2>&1)"; then
-            zenity --info --title="Create Database" --text="$out"
+            zenity --no-markup --info --title="Create Database" --text="$out"
         else
-            zenity --error --title="Create Database" --text="$out"
+            zenity --no-markup --error --title="Create Database" --text="$out"
         fi
     fi
 }
 
 run_drop() {
-    local form kind target out
-    form="$(zenity --forms --title="Drop" --separator="|" \
-        --add-combo="Type" --combo-values="database!table" \
-        --add-entry="Name")" || return
+    local kind target out
 
-    IFS='|' read -r kind target <<< "$form"
-    [[ -z "$kind" || -z "$target" ]] && return
+    kind="$(choose_create_drop_kind "Drop")" || return
+    [[ -z "$kind" ]] && return
 
-    zenity --question --title="Confirm Drop" --text="Drop $kind '$target'?" || return
+    target="$(zenity --entry \
+        --title="Drop ${kind^}" \
+        --text="Enter $kind name:")" || return
+    [[ -z "$target" ]] && return
+
+    zenity --no-markup --question --title="Confirm Drop" --text="Drop $kind '$target'?" || return
 
     if out="$("${Project_dir}/drop" "$kind" "$target" 2>&1)"; then
-        zenity --info --title="Drop" --text="$out"
+        zenity --no-markup --info --title="Drop" --text="$out"
     else
-        zenity --error --title="Drop" --text="$out"
+        zenity --no-markup --error --title="Drop" --text="$out"
     fi
 }
 
 run_list() {
-    local target out
-    target="$(zenity --entry --title="List" --text="Enter 'databases', a DB name, or a table name:")" || return
-    [[ -z "$target" ]] && return
+    local kind name out
+    kind="$(zenity --list --title="List" --text="What do you want to list?" \
+        --column="Type" "databases" "db" "table")" || return
+    [[ -z "$kind" ]] && return
 
-    if out="$("${Project_dir}/list" "$target" 2>&1)"; then
-        zenity --text-info --title="List: $target" --width=460 --height=260 \
+    if [[ "$kind" == "databases" ]]; then
+        out="$("${Project_dir}/list" "databases" 2>&1)"
+    else
+        name="$(zenity --entry --title="List $kind" --text="Enter $kind name:")" || return
+        [[ -z "$name" ]] && return
+        out="$("${Project_dir}/list" "$kind" "$name" 2>&1)"
+    fi
+
+    if [[ "$?" -eq 0 ]]; then
+        zenity --text-info --title="List: $kind $name" --width=460 --height=260 \
             --filename=<(printf '%s\n' "$out")
     else
-        zenity --error --title="List" --text="$out"
+        zenity --error --no-markup --title="List Error" --text="$out"
     fi
 }
+parse_where_tokens() {
+    local input="$1"
+    local i=0
+    local len=${#input}
+    local ch=""
+    local quote=""
+    local current=""
+    local has_token=0
 
-run_from() {
-    local tbl out
-    tbl="$(zenity --entry --title="From" --text="Table name:")" || return
-    [[ -z "$tbl" ]] && return
+    while (( i < len )); do
+        ch="${input:i:1}"
 
-    if out="$("${Project_dir}/from" "$tbl" 2>&1)"; then
-        zenity --info --title="From" --text="${out:-Active table set to '$tbl'.}"
-    else
-        zenity --error --title="From" --text="$out"
+        if [[ -n "$quote" ]]; then
+            current+="$ch"
+            if [[ "$ch" == "$quote" ]]; then
+                quote=""
+            fi
+        else
+            if [[ "$ch" == "'" || "$ch" == '"' ]]; then
+                quote="$ch"
+                current+="$ch"
+                has_token=1
+            elif [[ "$ch" =~ [[:space:]] ]]; then
+                if (( has_token )); then
+                    printf '%s\n' "$current"
+                    current=""
+                    has_token=0
+                fi
+            else
+                current+="$ch"
+                has_token=1
+            fi
+        fi
+
+        i=$(( i + 1 ))
+    done
+
+    if [[ -n "$quote" ]]; then
+        echo "Error: unclosed quote in WHERE condition." >&2
+        return 1
+    fi
+
+    if (( has_token )); then
+        printf '%s\n' "$current"
     fi
 }
 
 run_qselect() {
-    local form cols tbl cond out
+    local form cols tbl cond out tok
     form="$(zenity --forms --title="Select" --separator="|" \
         --add-entry="Columns (* or col1,col2)" \
         --add-entry="Table" \
-        --add-entry="WHERE condition (optional, e.g. id = 1)")" || return
+        --add-entry="WHERE condition (optional, e.g. name = 'ahmed mohamed')")" || return
 
     IFS='|' read -r cols tbl cond <<< "$form"
     [[ -z "$cols" || -z "$tbl" ]] && return
@@ -103,35 +161,53 @@ run_qselect() {
     local args=("$cols" from "$tbl")
     if [[ -n "$cond" ]]; then
         args+=(where)
-        local tokens
-        read -r -a tokens <<< "$cond"
-        args+=("${tokens[@]}")
+        local parsed
+        parsed="$(parse_where_tokens "$cond")" || {
+            zenity --no-markup --error --title="Select" \
+                --text="Error: unclosed quote in WHERE condition."
+            return 1
+        }
+        while IFS= read -r tok; do
+            args+=("$tok")
+        done <<< "$parsed"
     fi
 
     if out="$("${Project_dir}/qselect" "${args[@]}" 2>&1)"; then
         zenity --text-info --title="Select: $tbl" --width=540 --height=320 \
             --filename=<(printf '%s\n' "$out")
     else
-        zenity --error --title="Select" --text="$out"
+        zenity --no-markup --error --title="Select" --text="$out"
     fi
 }
 
 run_insert() {
-    local form tbl vals out
-    form="$(zenity --forms --title="Insert" --separator="|" \
-        --add-entry="Table" \
-        --add-entry="Values (space-separated, quote strings, NULL for empty)")" || return
+    local tbl cols_out vals out
 
-    IFS='|' read -r tbl vals <<< "$form"
-    [[ -z "$tbl" || -z "$vals" ]] && return
+    tbl="$(zenity --entry --title="Insert" --text="Table name:")" || return
+    [[ -z "$tbl" ]] && return
 
-    if out="$(printf '%s\n' "$vals" | "${Project_dir}/insert" "$tbl" 2>&1)"; then
-        zenity --info --title="Insert" --text="$out"
+    if ! cols_out="$("${Project_dir}/list" table "$tbl" 2>&1)"; then
+        zenity --no-markup --error --title="Insert Error" --text="$cols_out"
+        return 1
+    fi
+
+    zenity --text-info \
+        --title="Columns: $tbl" \
+        --width=460 \
+        --height=260 \
+        --filename=<(printf '%s\n' "$cols_out") || return
+
+    vals="$(zenity --entry \
+        --title="Insert into $tbl" \
+        --text="Enter values (space-separated, double quotes for spaces, NULL for empty):")" || return
+    [[ -z "$vals" ]] && return
+if out="$(printf '%s\n' "$vals" | "${Project_dir}/insert" "$tbl" 2>&1)"; then
+        msg="$(printf '%s\n' "$out" | awk 'NF { line = $0 } END { print line }')"
+        zenity --no-markup --info --title="Insert" --text="${msg:-Record inserted successfully.}"
     else
-        zenity --error --title="Insert" --text="$out"
+        zenity --no-markup --error --title="Insert" --text="$out"
     fi
 }
-
 run_update() {
     local form tbl set_col new_val where_col where_val out
     form="$(zenity --forms --title="Update" --separator="|" \
@@ -144,40 +220,65 @@ run_update() {
     IFS='|' read -r tbl set_col new_val where_col where_val <<< "$form"
 
     if [[ -z "$tbl" || -z "$set_col" || -z "$where_col" || -z "$where_val" ]]; then
-        zenity --error --title="Update" --text="Table, SET column, WHERE column, and WHERE value are all required."
+        zenity --no-markup --error --title="Update" --text="Table, SET column, WHERE column, and WHERE value are all required."
         return 1
     fi
 
     if out="$("${Project_dir}/update" "$tbl" set "$set_col" = "$new_val" where "$where_col" = "$where_val" 2>&1)"; then
-        zenity --info --title="Update" --text="$out"
+        zenity --no-markup --info --title="Update" --text="$out"
     else
-        zenity --error --title="Update" --text="$out"
+        zenity --no-markup --error --title="Update" --text="$out"
     fi
 }
 
 run_delete() {
-    local form tbl cond out
+    local form tbl cond out tok
     form="$(zenity --forms --title="Delete" --separator="|" \
         --add-entry="Table" \
-        --add-entry="WHERE condition (optional, e.g. id = 1)")" || return
+        --add-entry="WHERE condition (optional, e.g. name = 'ahmed mohamed')")" || return
 
     IFS='|' read -r tbl cond <<< "$form"
     [[ -z "$tbl" ]] && return
 
-    zenity --question --title="Confirm Delete" --text="Delete matching rows from '$tbl'?" || return
+    zenity --no-markup --question --title="Confirm Delete" --text="Delete matching rows from '$tbl'?" || return
 
     local args=(from "$tbl")
     if [[ -n "$cond" ]]; then
         args+=(where)
-        local tokens
-        read -r -a tokens <<< "$cond"
-        args+=("${tokens[@]}")
+        local parsed
+        parsed="$(parse_where_tokens "$cond")" || {
+            zenity --no-markup --error --title="Delete" \
+                --text="Error: unclosed quote in WHERE condition."
+            return 1
+        }
+        while IFS= read -r tok; do
+            args+=("$tok")
+        done <<< "$parsed"
     fi
 
     if out="$("${Project_dir}/delete" "${args[@]}" 2>&1)"; then
-        zenity --info --title="Delete" --text="${out:-Rows deleted from '$tbl'.}"
+        zenity --no-markup --info --title="Delete" --text="${out:-Rows deleted from '$tbl'.}"
     else
-        zenity --error --title="Delete" --text="$out"
+        zenity --no-markup --error --title="Delete" --text="$out"
+    fi
+}
+
+run_show() {
+    local out status
+
+    out="$("${Project_dir}/show" 2>&1)"
+    status=$?
+
+    if [[ "$status" -eq 0 ]]; then
+        zenity --info \
+            --no-markup \
+            --title="Active Database" \
+            --text="Active database: $out"
+    else
+        zenity --error \
+            --no-markup \
+            --title="Active Database Error" \
+            --text="$out"
     fi
 }
 
@@ -185,32 +286,32 @@ while true; do
     active_db="$(activedb_getter 2>/dev/null || echo none)"
 
     choice="$(zenity --list \
-        --title="Flat-File DB" \
+        --title="DBMS Project" \
         --text="Active DB: <b>${active_db}</b>" \
         --column="Action" \
         "Use DB" \
+        "Show Active DB" \
         "Create" \
         "Drop" \
         "List" \
-        "From" \
         "Select" \
         "Insert" \
         "Update" \
         "Delete" \
         --ok-label="Run" \
         --cancel-label="Quit" \
-        --width=340 --height=380)" || exit 0
+        --width=340 --height=420)" || exit 0
 
     case "$choice" in
-        "Use DB") run_use ;;
-        "Create") run_create ;;
-        "Drop")   run_drop ;;
-        "List")   run_list ;;
-        "From")   run_from ;;
-        "Select") run_qselect ;;
-        "Insert") run_insert ;;
-        "Update") run_update ;;
-        "Delete") run_delete ;;
-        "")       exit 0 ;;
+        "Use DB")         run_use ;;
+        "Show Active DB") run_show ;;
+        "Create")         run_create ;;
+        "Drop")           run_drop ;;
+        "List")           run_list ;;
+        "Select")         run_qselect ;;
+        "Insert")         run_insert ;;
+        "Update")         run_update ;;
+        "Delete")         run_delete ;;
+        "")               exit 0 ;;
     esac
 done
