@@ -1,15 +1,12 @@
-
 #!/bin/bash
-
 Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
 Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
-
 source "$Finder_file" || exit 1
 source "$Constraint_file" || exit 1
 
 type="${1,,}"
-name="${2:-}"	
+name="${2:-}"
 
 # Check arguments
 if [[ -z "$type" || -z "$name" ]]; then
@@ -38,7 +35,7 @@ drop_table() {
     local table_dir
 
     # Check active database
-    DB_check || return 1
+    DB_check || { echo "select a db first" >&2; return 1; }
 
     db="$(activedb_getter)" || return 1
 
@@ -103,7 +100,7 @@ case "$type" in
         drop_database "$name" || exit 1
         ;;
     table)
+        DB_check || { echo "select a db first" >&2; exit 1; }
         drop_table "$name" || exit 1
         ;;
 esac
-

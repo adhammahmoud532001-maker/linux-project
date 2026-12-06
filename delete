@@ -67,6 +67,8 @@ if [[ "$state" == "where" && "${#where_args[@]}" -eq 0 ]]; then
   exit 1
 fi
 
+DB_check || { echo "select a db first" >&2; exit 1; }
+
 "$From_script" "$table" || exit $?
 
 state_file="${Data_dir}/.activetable"
@@ -86,16 +88,21 @@ fi
 where_out="${Data_dir}/.where_rows"
 if [[ "${#where_args[@]}" -gt 0 ]]; then
   "$Where_script" "${where_args[@]}" || exit $?
-fi
 
-tmp_file="${data_file}.tmp.$$"
-
-if [[ "${#where_args[@]}" -gt 0 ]]; then
   if [[ ! -f "$where_out" ]]; then
     echo "Error: where output file not found: '$where_out'" >&2
     exit 1
   fi
 
+  if [[ ! -s "$where_out" ]]; then
+    echo "Error: row doesn't exist." >&2
+    exit 1
+  fi
+fi
+
+tmp_file="${data_file}.tmp.$$"
+
+if [[ "${#where_args[@]}" -gt 0 ]]; then
   awk -F'|' '
     NR == FNR {
       if ($0 != "") skip[$0] = 1
@@ -105,9 +112,7 @@ if [[ "${#where_args[@]}" -gt 0 ]]; then
     !($0 in skip) { print $0 }
   ' "$where_out" "$data_file" > "$tmp_file" || { rm -f "$tmp_file"; exit 1; }
 else
-  awk -F'|' '
-    $0 == "" { next }
-  ' "$data_file" > "$tmp_file" || { rm -f "$tmp_file"; exit 1; }
+  : > "$tmp_file" || { rm -f "$tmp_file"; exit 1; }
 fi
 
 mv "$tmp_file" "$data_file"

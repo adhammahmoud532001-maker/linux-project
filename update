@@ -1,13 +1,12 @@
-
 #!/bin/bash
-
 Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
 Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
 Where_file="${Project_dir}/where"
-
 source "$Finder_file" || exit 1
 source "$Constraint_file" || exit 1
+
+DB_check || { echo "select a db first" >&2; exit 1; }
 
 # Check UPDATE syntax
 if (( $# < 9 )); then
@@ -248,4 +247,3 @@ fi
 temp_file=""
 
 echo "Records updated successfully."
-

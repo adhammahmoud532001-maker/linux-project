@@ -72,6 +72,8 @@ if [[ "$state" == "where" && "${#where_args[@]}" -eq 0 ]]; then
   exit 1
 fi
 
+DB_check || { echo "select a db first" >&2; exit 1; }
+
 "$From_script" "$table" || exit $?
 
 state_file="${Data_dir}/.activetable"

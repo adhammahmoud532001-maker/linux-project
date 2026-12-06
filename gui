@@ -153,7 +153,7 @@ run_qselect() {
     form="$(zenity --forms --title="Select" --separator="|" \
         --add-entry="Columns (* or col1,col2)" \
         --add-entry="Table" \
-        --add-entry="WHERE condition (optional, e.g. name = 'ahmed mohamed')")" || return
+        --add-entry="WHERE condition")" || return
 
     IFS='|' read -r cols tbl cond <<< "$form"
     [[ -z "$cols" || -z "$tbl" ]] && return

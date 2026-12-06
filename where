@@ -5,6 +5,13 @@ Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
 source "$Finder_file" || return 1 2>/dev/null || exit 1
 source "$Constraint_file" || return 1 2>/dev/null || exit 1
 
+for arg in "$@"; do
+  if [[ "$arg" == *"|"* ]]; then
+    echo "Error: '|' is not allowed in where arguments." >&2
+    exit 1
+  fi
+done
+
 if [[ "$#" -lt 3 ]]; then
   echo "Error: where expects at least a column name, an operator, and a value." >&2
   exit 1
@@ -120,6 +127,9 @@ awk -F'|' -v n="$statements" \
   -v vals="$val_list" \
   -v connectors="$connector_list" \
   -v out_file="$where_out" '
+function is_null(v) {
+  return (v == "" || tolower(v) == "null")
+}
 BEGIN {
   split(idxs, idx_arr, ",")
   split(types, type_arr, "|")
@@ -137,28 +147,40 @@ $0 == "" { next }
     op = op_arr[c]
     val = val_arr[c]
     t = tolower(type_arr[c])
+    res = 0
 
-    if (op == "=")       res = (target == val)
-    else if (op == "!=")  res = (target != val)
-    else if (op == "~")   res = (target ~ val)
-    else {
-      if (t == "int" || t == "float") {
-        if (target !~ /^-?[0-9]+(\.[0-9]+)?$/) {
-          print "Error: non-numeric value \x27" target "\x27 in " type_arr[c] " column." > "/dev/stderr"
-          exit 5
-        }
-        num_t = target + 0
-        num_v = val + 0
-        if (op == ">")       res = (num_t > num_v)
-        else if (op == "<")  res = (num_t < num_v)
-        else if (op == ">=") res = (num_t >= num_v)
-        else if (op == "<=") res = (num_t <= num_v)
+    if (op == "=") {
+      if (is_null(val)) {
+        res = (is_null(target) ? 1 : 0)
       } else {
-        if (op == ">")       res = (target > val)
-        else if (op == "<")  res = (target < val)
-        else if (op == ">=") res = (target >= val)
-        else if (op == "<=") res = (target <= val)
+        res = (!is_null(target) && target == val) ? 1 : 0
       }
+    } else if (op == "!=") {
+      if (is_null(val)) {
+        res = (is_null(target) ? 0 : 1)
+      } else {
+        res = (!is_null(target) && target != val) ? 1 : 0
+      }
+    } else if (is_null(target)) {
+      res = 0
+    } else if (op == "~") {
+      res = (target ~ val)
+    } else if (t == "int" || t == "float") {
+      if (target !~ /^-?[0-9]+(\.[0-9]+)?$/) {
+        print "Error: non-numeric value \x27" target "\x27 in " type_arr[c] " column." > "/dev/stderr"
+        exit 5
+      }
+      num_t = target + 0
+      num_v = val + 0
+      if (op == ">")       res = (num_t > num_v)
+      else if (op == "<")  res = (num_t < num_v)
+      else if (op == ">=") res = (num_t >= num_v)
+      else if (op == "<=") res = (num_t <= num_v)
+    } else {
+      if (op == ">")       res = (target > val)
+      else if (op == "<")  res = (target < val)
+      else if (op == ">=") res = (target >= val)
+      else if (op == "<=") res = (target <= val)
     }
 
     if (c == 1) {

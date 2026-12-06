@@ -1,11 +1,17 @@
 #!/bin/bash
-
 Project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 Finder_file="${Finder_file:-${Project_dir}/lib/finder}"
 Constraint_file="${Constraint_file:-${Project_dir}/lib/constraint}"
-
 source "$Finder_file" || exit 1
 source "$Constraint_file" || exit 1
+
+
+trim_ws() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
 
 
 #-----------------------------------------------------
@@ -24,7 +30,7 @@ name_check "$table" "table" || exit 1
 #-----------------------------------------------------
 # 2. Check active database
 
-DB_check || exit 1
+DB_check || { echo "select a db first" >&2; exit 1; }
 
 db="$(activedb_getter)" || exit 1
 
@@ -52,6 +58,9 @@ echo
 column_count=0
 
 while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
+    [[ -z "${col_name// }" ]] && continue
+    col_name="$(trim_ws "$col_name")"
+    col_type="$(trim_ws "$col_type")"
     ((column_count++))
     echo "${column_count}. ${col_name} (${col_type})"
 done < "$meta_file"
@@ -63,7 +72,7 @@ echo
 # 5. Read values
 
 echo "Enter values (use double quotes for strings with spaces, NULL for empty values): "
-read -r input  
+read -r input
 Values=()
 current=""
 in_quotes=0
@@ -111,41 +120,56 @@ fi
 
 
 #-----------------------------------------------------
-#-----------------------------------------------------
 # 6. Validate values using metadata
 
 column_index=0
 
 while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
+    [[ -z "${col_name// }" ]] && continue
 
+    col_name="$(trim_ws "$col_name")"
+    col_type="$(trim_ws "$col_type")"
+    constraints="$(trim_ws "$constraints")"
     value="${Values[$column_index]}"
 
-   	# Convert NULL
-	if [[ "${value,,}" == "null" ]]; then
-	    value=""
-	fi
+    # Convert NULL
+    if [[ "${value,,}" == "null" ]]; then
+        value=""
+    fi
 
-	# Validate data type
-	if [[ -n "$value" ]]; then
-	    Value_check "$value" "$col_type" || exit 1
-	fi
+    # Validate data type
+    if [[ -n "$value" ]]; then
+        Value_check "$value" "$col_type" || exit 1
+    fi
 
-	# Validate constraints
-	case "${constraints^^}" in
-	    PK|PRIMARY\ KEY|PRIMARY_KEY)
-		PK_check "$data_file" "$((column_index + 1))" "$value" "$col_name" || exit 1
-		;;
+    # Validate each constraint in a comma-separated list
+    if [[ -n "$constraints" ]]; then
+        IFS=',' read -ra constraint_list <<< "$constraints"
+        for raw_constraint in "${constraint_list[@]}"; do
+            norm_constraint="$(trim_ws "$raw_constraint")"
+            norm_constraint="${norm_constraint//_/ }"
+            norm_constraint="${norm_constraint^^}"
+            norm_constraint="$(trim_ws "$norm_constraint")"
 
-	    NOT\ NULL|NOT_NULL)
-		not_null_check "$value" || exit 1
-		;;
+            [[ -z "$norm_constraint" ]] && continue
 
-	    UNIQUE)
-		if [[ -n "$value" ]]; then
-		    unique_check "$data_file" "$((column_index + 1))" "$value" "$col_name" || exit 1
-		fi
-		;;
-	esac
+            case "$norm_constraint" in
+                PK|"PRIMARY KEY")
+                    PK_check "$data_file" "$((column_index + 1))" "$value" "$col_name" || exit 1
+                    ;;
+
+                "NOT NULL")
+                    not_null_check "$value" || exit 1
+                    ;;
+
+                UNIQUE)
+                    if [[ -n "$value" ]]; then
+                        unique_check "$data_file" "$((column_index + 1))" "$value" "$col_name" || exit 1
+                    fi
+                    ;;
+            esac
+        done
+    fi
 
     # Store converted value
     Values[$column_index]="$value"
@@ -153,8 +177,6 @@ while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
     ((column_index++))
 
 done < "$meta_file"
-
-
 
 
 #-----------------------------------------------------
