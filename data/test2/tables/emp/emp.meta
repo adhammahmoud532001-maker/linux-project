@@ -1,5 +1,0 @@
-id|int|PRIMARY_KEY||
-name|string|NOT_NULL||
-email|string|UNIQUE,NOT_NULL||
-dept|string|||
-salary|int|||

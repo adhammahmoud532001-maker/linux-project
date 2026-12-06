@@ -235,7 +235,7 @@ run_delete() {
     local form tbl cond out tok
     form="$(zenity --forms --title="Delete" --separator="|" \
         --add-entry="Table" \
-        --add-entry="WHERE condition (optional, e.g. name = 'ahmed mohamed')")" || return
+        --add-entry="WHERE condition")" || return
 
     IFS='|' read -r tbl cond <<< "$form"
     [[ -z "$tbl" ]] && return
