@@ -6,6 +6,13 @@ Where_file="${Project_dir}/where"
 source "$Finder_file" || exit 1
 source "$Constraint_file" || exit 1
 
+trim_ws() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
 DB_check || { echo "select a db first" >&2; exit 1; }
 
 # Check UPDATE syntax
@@ -67,16 +74,21 @@ column_index=0
 update_col_num=0
 update_type=""
 update_constraints=""
+update_ref_table=""
+update_ref_column=""
 
 while IFS='|' read -r col_name col_type constraints ref_table ref_column; do
+    [[ -z "${col_name// }" ]] && continue
+    col_name="$(trim_ws "$col_name")"
 
     ((column_index++))
 
     if [[ "$col_name" == "$update_col" ]]; then
         update_col_num="$column_index"
-        update_type="$col_type"
-        update_constraints="${constraints^^}"
-        update_constraints="${update_constraints// /_}"
+        update_type="$(trim_ws "$col_type")"
+        update_constraints="$(trim_ws "$constraints")"
+        update_ref_table="$(trim_ws "$ref_table")"
+        update_ref_column="$(trim_ws "$ref_column")"
     fi
 
 done < "$meta_file"
@@ -91,17 +103,57 @@ if [[ "${new_value,,}" == "null" ]]; then
     new_value=""
 fi
 
+# Block delimiter and line-break characters in cell values
+if [[ "$new_value" == *"|"* ]]; then
+    echo "Error: Value cannot contain '|'." >&2
+    exit 1
+fi
+
+if [[ "$new_value" == *$'\n'* || "$new_value" == *$'\r'* ]]; then
+    echo "Error: Value cannot contain newlines." >&2
+    exit 1
+fi
+
 # Validate value type
 if [[ -n "$new_value" ]]; then
     Value_check "$new_value" "$update_type" || exit 1
 fi
 
-# Validate NOT NULL and PRIMARY KEY
-case "$update_constraints" in
-    NOT_NULL|PK|PRIMARY_KEY)
-        not_null_check "$new_value" || exit 1
-        ;;
-esac
+# Parse comma-separated column constraints
+has_pk=0
+has_not_null=0
+has_unique=0
+
+if [[ -n "$update_constraints" ]]; then
+    IFS=',' read -ra upd_constraint_list <<< "$update_constraints"
+    for raw_c in "${upd_constraint_list[@]}"; do
+        norm_c="$(trim_ws "$raw_c")"
+        norm_c="${norm_c//_/ }"
+        norm_c="${norm_c^^}"
+        norm_c="$(trim_ws "$norm_c")"
+
+        [[ -z "$norm_c" ]] && continue
+
+        case "$norm_c" in
+            PK|"PRIMARY KEY")
+                has_pk=1
+                has_not_null=1
+                has_unique=1
+                ;;
+            "NOT NULL")
+                has_not_null=1
+                ;;
+            UNIQUE)
+                has_unique=1
+                ;;
+        esac
+    done
+fi
+
+# Validate NOT NULL / PRIMARY KEY before running WHERE or writing
+if (( has_not_null )); then
+    not_null_check "$new_value" || exit 1
+fi
 
 # Prepare active table state
 state_file="${Data_dir}/.activetable"
@@ -163,53 +215,43 @@ if (( match_count == 0 )); then
     exit 1
 fi
 
-# Check UNIQUE and PRIMARY KEY constraints
-case "$update_constraints" in
-    UNIQUE|PK|PRIMARY_KEY)
+# Validate UNIQUE / PRIMARY KEY once matching rows are known
+if (( has_unique )) && [[ -n "$new_value" ]]; then
+    if NEW_VAL="$new_value" awk -F'|' \
+        -v col="$update_col_num" '
+        FNR == NR {
+            if ($0 != "")
+                selected[$0]++
+            next
+        }
 
-        if [[ -n "$new_value" ]]; then
+        $0 != "" {
+            if (selected[$0] > 0) {
+                selected[$0]--
+                selected_count++
+            }
+            else if ($col == ENVIRON["NEW_VAL"]) {
+                duplicate = 1
+            }
+        }
 
-            if awk -F'|' \
-                -v col="$update_col_num" \
-                -v val="$new_value" '
-                FNR == NR {
-                    if ($0 != "")
-                        selected[$0]++
-                    next
-                }
-
-                $0 != "" {
-                    if (selected[$0] > 0) {
-                        selected[$0]--
-                        selected_count++
-                    }
-                    else if ($col == val) {
-                        duplicate = 1
-                    }
-                }
-
-                END {
-                    if (selected_count > 1 || duplicate)
-                        exit 0
-                    exit 1
-                }
-            ' "$where_out" "$data_file"; then
-
-                echo "Error: Duplicate value '$new_value' in column '$update_col'." >&2
-                exit 1
-            fi
-
-        fi
-        ;;
-esac
+        END {
+            if (selected_count > 1 || duplicate)
+                exit 0
+            exit 1
+        }
+    ' "$where_out" "$data_file"; then
+        echo "Error: Duplicate value '$new_value' in column '$update_col'." >&2
+        exit 1
+    fi
+fi
 
 # Create temporary data file
 temp_file="$(mktemp "${table_dir}/.${table}.data.XXXXXX")" || exit 1
 
-# Update matching records
-if ! awk -F'|' -v OFS='|' \
-    -v col="$update_col_num" \
-    -v new_val="$new_value" '
+# Update matching records using ENVIRON to keep literal backslashes
+if ! NEW_VAL="$new_value" awk -F'|' -v OFS='|' \
+    -v col="$update_col_num" '
 
     FNR == NR {
         if ($0 != "")
@@ -219,7 +261,7 @@ if ! awk -F'|' -v OFS='|' \
 
     {
         if (selected[$0] > 0) {
-            $(col) = new_val
+            $(col) = ENVIRON["NEW_VAL"]
             selected[$0]--
             updated++
         }
