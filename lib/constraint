@@ -6,11 +6,42 @@ _CONSTRAINT_LOADED="1"
 name_check() {
   local name="${1:-}"
   local identifier="${2:-label}"
+  local lower_name
 
-  if [[ -z "$name" || ! "$name" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+  if [[ -z "$name" || "$name" == "." || "$name" == ".." ]]; then
+    echo "Error: invalid ${identifier} '${name}' (path navigation names are not allowed)." >&2
+    return 1
+  fi
+
+  if [[ "$name" == .* ]]; then
+    echo "Error: invalid ${identifier} '${name}' (leading '.' is reserved for hidden/state files)." >&2
+    return 1
+  fi
+
+ if [[ "$name" == *"/"* || "$name" == *"\\"* || "$name" == *"|"* || "$name" == *"*"* || "$name" == *"?"* || "$name" == *"["* || "$name" == *"]"* || "$name" =~ [[:space:]] ]]; then
+    echo "Error: '${name}' contains a disallowed character (/, \\, |, *, ?, [, ], or whitespace)." >&2
+    return 1
+  fi
+
+  if [[ ! "$name" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
     echo "Error: invalid ${identifier} '${name}'." >&2
     return 1
   fi
+
+  lower_name="${name,,}"
+  case "$lower_name" in
+    use|from|where|qselect|select|insert|into|values|update|set|delete|list|create|drop|alter|show|\
+    and|or|not|eq|ne|gt|lt|ge|le|like|is|\
+    null|true|false|\
+    int|float|string|bool|boolean|date|\
+    primary_key|primary|key|unique|not_null|\
+    tmp|temp|meta|data|lock|activetable|activedb|where_rows)
+      echo "Error: '${name}' is a reserved name and cannot be used as a ${identifier}." >&2
+      return 1
+      ;;
+  esac
+
+  return 0
 }
 
 DB_check() {

@@ -43,7 +43,16 @@ run_create() {
 
     if [[ "${kind,,}" == "table" ]]; then
         if command -v gnome-terminal >/dev/null 2>&1; then
-            gnome-terminal --wait -- "${Project_dir}/create" table "$target"
+            gnome-terminal --wait -- bash -c '
+                "${1}/create" table "$2"
+                rc=$?
+                if (( rc != 0 )); then
+                    echo ""
+                    echo "Command exited with status $rc."
+                    read -rp "Press Enter to close..."
+                fi
+                exit "$rc"
+            ' _ "${Project_dir}" "$target"
         else
             if out="$("${Project_dir}/create" table "$target" 2>&1)"; then
                 zenity --no-markup --info --title="Create Table" --text="$out"
@@ -81,24 +90,28 @@ run_drop() {
 }
 
 run_list() {
-    local kind name out
+    local kind name out status
+
     kind="$(zenity --list --title="List" --text="What do you want to list?" \
         --column="Type" "databases" "db" "table")" || return
     [[ -z "$kind" ]] && return
 
     if [[ "$kind" == "databases" ]]; then
         out="$("${Project_dir}/list" "databases" 2>&1)"
+        status=$?
     else
         name="$(zenity --entry --title="List $kind" --text="Enter $kind name:")" || return
         [[ -z "$name" ]] && return
         out="$("${Project_dir}/list" "$kind" "$name" 2>&1)"
+        status=$?
     fi
 
-    if [[ "$?" -eq 0 ]]; then
-        zenity --text-info --title="List: $kind $name" --width=460 --height=260 \
+    if [[ "$status" -eq 0 ]]; then
+        zenity --text-info --title="List: $kind ${name:-}" --width=460 --height=260 \
             --filename=<(printf '%s\n' "$out")
     else
         zenity --error --no-markup --title="List Error" --text="$out"
+        return 1
     fi
 }
 parse_where_tokens() {
@@ -114,14 +127,14 @@ parse_where_tokens() {
         ch="${input:i:1}"
 
         if [[ -n "$quote" ]]; then
-            current+="$ch"
             if [[ "$ch" == "$quote" ]]; then
                 quote=""
+            else
+                current+="$ch"
             fi
         else
             if [[ "$ch" == "'" || "$ch" == '"' ]]; then
                 quote="$ch"
-                current+="$ch"
                 has_token=1
             elif [[ "$ch" =~ [[:space:]] ]]; then
                 if (( has_token )); then
@@ -147,7 +160,6 @@ parse_where_tokens() {
         printf '%s\n' "$current"
     fi
 }
-
 run_qselect() {
     local form cols tbl cond out tok
     form="$(zenity --forms --title="Select" --separator="|" \

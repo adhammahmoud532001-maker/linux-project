@@ -243,7 +243,5 @@ if ! mv "$temp_file" "$data_file"; then
     echo "Error: Failed to save updated data." >&2
     exit 1
 fi
-
 temp_file=""
-
 echo "Records updated successfully."

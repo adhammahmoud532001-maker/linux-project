@@ -134,7 +134,11 @@ $0 == "" { next }
   }
   out = ""
   for (i = 1; i <= n; i++) {
-    val = (index_arr[i] <= NF ? $index_arr[i] : "")
+    idx = index_arr[i] + 0
+    val = (idx >= 1 && idx <= NF ? $idx : "")
+    if (val == "") {
+      val = "NULL"
+    }
     out = out (i > 1 ? "|" : "") val
   }
   print out
